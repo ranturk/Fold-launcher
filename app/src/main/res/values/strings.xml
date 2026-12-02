@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Fold Launcher</string>
+    <string name="a11y_desc">Lets Fold Launcher lock your screen when you double-tap an empty spot on the home screen, and open notifications as a backup. It doesn\'t read anything on your screen.</string>
+</resources>

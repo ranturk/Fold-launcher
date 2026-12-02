@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory app:title="General">
+        <Preference
+            app:key="default_launcher"
+            app:summary="Make Fold Launcher your home screen"
+            app:title="Set as default launcher" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:key="hide_status_bar"
+            app:summary="Swipe down to see it and your notifications"
+            app:title="Hide status bar on home screen" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:key="double_tap_lock"
+            app:title="Double-tap empty space to lock" />
+        <Preference
+            app:key="lock_service"
+            app:summary="Turn on Fold Launcher in Accessibility so double-tap can lock the screen"
+            app:title="Allow double-tap to lock" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Inner screen">
+        <ListPreference app:defaultValue="6" app:entries="@array/counts" app:entryValues="@array/counts"
+            app:key="grid_cols_inner" app:title="Home screen columns" app:useSimpleSummaryProvider="true" />
+        <ListPreference app:defaultValue="5" app:entries="@array/counts" app:entryValues="@array/counts"
+            app:key="grid_rows_inner" app:title="Home screen rows" app:useSimpleSummaryProvider="true" />
+        <ListPreference app:defaultValue="6" app:entries="@array/counts" app:entryValues="@array/counts"
+            app:key="drawer_cols_inner" app:title="App drawer columns" app:useSimpleSummaryProvider="true" />
+        <ListPreference app:defaultValue="5" app:entries="@array/counts" app:entryValues="@array/counts"
+            app:key="drawer_rows_inner" app:title="App drawer rows" app:useSimpleSummaryProvider="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Cover screen">
+        <ListPreference app:defaultValue="4" app:entries="@array/counts" app:entryValues="@array/counts"
+            app:key="grid_cols_cover" app:title="Home screen columns" app:useSimpleSummaryProvider="true" />
+        <ListPreference app:defaultValue="6" app:entries="@array/counts" app:entryValues="@array/counts"
+            app:key="grid_rows_cover" app:title="Home screen rows" app:useSimpleSummaryProvider="true" />
+        <ListPreference app:defaultValue="4" app:entries="@array/counts" app:entryValues="@array/counts"
+            app:key="drawer_cols_cover" app:title="App drawer columns" app:useSimpleSummaryProvider="true" />
+        <ListPreference app:defaultValue="6" app:entries="@array/counts" app:entryValues="@array/counts"
+            app:key="drawer_rows_cover" app:title="App drawer rows" app:useSimpleSummaryProvider="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Dock">
+        <ListPreference app:defaultValue="6" app:entries="@array/dock_counts" app:entryValues="@array/dock_counts"
+            app:key="dock_count" app:title="Apps in the dock (plus Jarvis)" app:useSimpleSummaryProvider="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Wallpaper">
+        <SwitchPreferenceCompat app:defaultValue="true" app:key="bing_enabled" app:title="Daily Bing wallpaper" />
+        <SwitchPreferenceCompat app:defaultValue="true" app:key="bing_lock" app:title="Also use it on the lock screen" />
+        <SwitchPreferenceCompat app:defaultValue="false" app:key="bing_different"
+            app:summary="Uses yesterday's Bing image on the cover screen" app:title="Different image on cover screen" />
+        <Preference app:key="refresh_wallpaper" app:title="Get today's image now" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Updates">
+        <SwitchPreferenceCompat app:defaultValue="true" app:key="update_check" app:title="Check for updates automatically" />
+        <Preference app:key="check_update" app:title="Check now" />
+        <Preference app:key="version" app:title="Version" />
+    </PreferenceCategory>
+</PreferenceScreen>

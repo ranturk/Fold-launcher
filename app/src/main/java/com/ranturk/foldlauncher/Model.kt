@@ -1,0 +1,133 @@
+package com.ranturk.foldlauncher
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/** One thing on a home screen, in the dock, or on the widget screen. */
+class Item(
+    var type: String,
+    var key: String? = null,
+    var widgetId: Int = -1,
+    var title: String? = null,
+    val apps: MutableList<String> = mutableListOf(),
+    var x: Int = 0,
+    var y: Int = 0,
+    var w: Int = 1,
+    var h: Int = 1,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("type", type)
+        key?.let { put("key", it) }
+        put("widgetId", widgetId)
+        title?.let { put("title", it) }
+        put("apps", JSONArray().apply { apps.forEach { put(it) } })
+        put("x", x); put("y", y); put("w", w); put("h", h)
+    }
+
+    companion object {
+        const val APP = "app"
+        const val FOLDER = "folder"
+        const val WIDGET = "widget"
+
+        fun app(key: String) = Item(APP, key = key)
+
+        fun fromJson(o: JSONObject): Item {
+            val list = mutableListOf<String>()
+            o.optJSONArray("apps")?.let { a -> for (i in 0 until a.length()) list.add(a.getString(i)) }
+            return Item(
+                type = o.getString("type"),
+                key = if (o.has("key")) o.getString("key") else null,
+                widgetId = o.optInt("widgetId", -1),
+                title = if (o.has("title")) o.getString("title") else null,
+                apps = list,
+                x = o.optInt("x"), y = o.optInt("y"), w = o.optInt("w", 1), h = o.optInt("h", 1),
+            )
+        }
+    }
+}
+
+class HomeLayout(
+    val pages: MutableList<MutableList<Item>> = mutableListOf(),
+    val dock: MutableList<Item?> = mutableListOf(),
+    val feed: MutableList<Item> = mutableListOf(),
+)
+
+/** Saves layouts as JSON files. Cover and inner screens each get their own home layout. */
+object Store {
+    class DrawerData(
+        val order: MutableList<String>,
+        val hidden: MutableSet<String>,
+        val tray: MutableList<String>,
+    )
+
+    private fun file(c: Context, name: String) = File(c.filesDir, name)
+
+    private fun read(c: Context, name: String): JSONObject? = try {
+        val f = file(c, name)
+        if (f.exists()) JSONObject(f.readText()) else null
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun write(c: Context, name: String, o: JSONObject) {
+        val tmp = file(c, "$name.tmp")
+        tmp.writeText(o.toString())
+        tmp.renameTo(file(c, name))
+    }
+
+    private fun strings(a: JSONArray?): MutableList<String> {
+        val out = mutableListOf<String>()
+        if (a != null) for (i in 0 until a.length()) out.add(a.getString(i))
+        return out
+    }
+
+    private fun items(a: JSONArray?): MutableList<Item> {
+        val out = mutableListOf<Item>()
+        if (a != null) for (i in 0 until a.length()) out.add(Item.fromJson(a.getJSONObject(i)))
+        return out
+    }
+
+    private fun homeName(profile: String) = "home_$profile.json"
+
+    fun hasHome(c: Context, profile: String) = file(c, homeName(profile)).exists()
+
+    fun loadHome(c: Context, profile: String): HomeLayout {
+        val o = read(c, homeName(profile)) ?: return HomeLayout()
+        val pages = mutableListOf<MutableList<Item>>()
+        o.optJSONArray("pages")?.let { a -> for (i in 0 until a.length()) pages.add(items(a.optJSONArray(i))) }
+        val dock = mutableListOf<Item?>()
+        o.optJSONArray("dock")?.let { a ->
+            for (i in 0 until a.length()) dock.add(if (a.isNull(i)) null else Item.fromJson(a.getJSONObject(i)))
+        }
+        return HomeLayout(pages, dock, items(o.optJSONArray("feed")))
+    }
+
+    fun saveHome(c: Context, profile: String, l: HomeLayout) {
+        val o = JSONObject()
+        o.put("pages", JSONArray().apply {
+            l.pages.forEach { p -> put(JSONArray().apply { p.forEach { put(it.toJson()) } }) }
+        })
+        o.put("dock", JSONArray().apply { l.dock.forEach { put(it?.toJson() ?: JSONObject.NULL) } })
+        o.put("feed", JSONArray().apply { l.feed.forEach { put(it.toJson()) } })
+        write(c, homeName(profile), o)
+    }
+
+    fun loadDrawer(c: Context): DrawerData {
+        val o = read(c, "drawer.json")
+        return DrawerData(
+            strings(o?.optJSONArray("order")),
+            strings(o?.optJSONArray("hidden")).toMutableSet(),
+            strings(o?.optJSONArray("tray")),
+        )
+    }
+
+    fun saveDrawer(c: Context, d: DrawerData) {
+        val o = JSONObject()
+        o.put("order", JSONArray().apply { d.order.forEach { put(it) } })
+        o.put("hidden", JSONArray().apply { d.hidden.forEach { put(it) } })
+        o.put("tray", JSONArray().apply { d.tray.forEach { put(it) } })
+        write(c, "drawer.json", o)
+    }
+}

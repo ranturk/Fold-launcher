@@ -1,0 +1,216 @@
+package com.ranturk.foldlauncher
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.drawable.Drawable
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.animation.LinearInterpolator
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+/** App icon with an optional label underneath. */
+class IconView(ctx: Context, showLabel: Boolean, iconSize: Int) : LinearLayout(ctx) {
+    val image = ImageView(ctx)
+    val label = TextView(ctx)
+
+    init {
+        orientation = VERTICAL
+        gravity = Gravity.CENTER
+        addView(image, LayoutParams(iconSize, iconSize))
+        if (showLabel) {
+            label.setTextColor(Color.WHITE)
+            label.textSize = 12f
+            label.maxLines = 1
+            label.ellipsize = TextUtils.TruncateAt.END
+            label.gravity = Gravity.CENTER
+            label.setShadowLayer(6f, 0f, 1f, 0xCC000000.toInt())
+            label.setPadding(dp(2), 0, dp(2), 0)
+            addView(label, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+        }
+        isClickable = true
+        isLongClickable = true
+    }
+
+    fun bind(d: Drawable?, text: CharSequence) {
+        image.setImageDrawable(d)
+        label.text = text
+        contentDescription = text
+    }
+
+    override fun setPressed(pressed: Boolean) {
+        super.setPressed(pressed)
+        image.alpha = if (pressed) 0.6f else 1f
+    }
+}
+
+/** Folder icon: up to four app icons in a 2x2 grid on a frosted tile. */
+class FolderIconDrawable(private val icons: List<Drawable>) : Drawable() {
+    private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55FFFFFF }
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        val size = min(b.width(), b.height()).toFloat()
+        val l = b.left + (b.width() - size) / 2f
+        val t = b.top + (b.height() - size) / 2f
+        canvas.drawRoundRect(l, t, l + size, t + size, size * 0.28f, size * 0.28f, bg)
+        val pad = size * 0.14f
+        val cell = (size - pad * 2) / 2f
+        val inset = cell * 0.08f
+        icons.take(4).forEachIndexed { i, d ->
+            val x = l + pad + (i % 2) * cell
+            val y = t + pad + (i / 2) * cell
+            d.setBounds((x + inset).toInt(), (y + inset).toInt(), (x + cell - inset).toInt(), (y + cell - inset).toInt())
+            d.draw(canvas)
+        }
+    }
+
+    override fun setAlpha(alpha: Int) { bg.alpha = alpha }
+    override fun setColorFilter(colorFilter: ColorFilter?) {}
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
+/** Page dots. */
+class PageIndicator(ctx: Context) : View(ctx) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private var pos = 0f
+    var count = 1
+        set(value) { field = value; invalidate() }
+
+    fun setPosition(p: Float) { pos = p; invalidate() }
+
+    override fun onDraw(canvas: Canvas) {
+        if (count <= 1) return
+        val r = dp(3).toFloat()
+        val gap = dp(12).toFloat()
+        val total = (count - 1) * gap
+        val start = width / 2f - total / 2f
+        for (i in 0 until count) {
+            val d = min(1f, abs(i - pos))
+            paint.alpha = (255 * (1f - 0.6f * d)).toInt()
+            canvas.drawCircle(start + i * gap, height / 2f, r, paint)
+        }
+    }
+}
+
+/** Draws the Bing wallpaper filling the screen height, sliding sideways as you change pages. */
+class BackgroundView(ctx: Context) : View(ctx) {
+    private var bmp: Bitmap? = null
+    private var scroll = 0.5f
+    private val m = Matrix()
+    private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+    init { visibility = INVISIBLE }
+
+    fun setBitmap(b: Bitmap?) {
+        bmp = b
+        visibility = if (b == null) INVISIBLE else VISIBLE
+        invalidate()
+    }
+
+    fun setScroll(f: Float) {
+        scroll = f.coerceIn(0f, 1f)
+        if (bmp != null) invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val b = bmp ?: return
+        if (width == 0 || height == 0) return
+        val s = max(height.toFloat() / b.height, width.toFloat() / b.width)
+        val dx = -(b.width * s - width) * scroll
+        val dy = -(b.height * s - height) / 2f
+        m.setScale(s, s)
+        m.postTranslate(dx, dy)
+        canvas.drawBitmap(b, m, paint)
+        canvas.drawColor(0x26000000)
+    }
+}
+
+/** Placeholder Jarvis orb: a glowing core with rotating rings. */
+class OrbView(ctx: Context) : View(ctx) {
+    private var phase = 0f
+    private var r = 0f
+    private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val core = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = 0xFF7FF6FF.toInt()
+    }
+    private val oval = RectF()
+    private val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = 6000
+        repeatCount = ValueAnimator.INFINITE
+        interpolator = LinearInterpolator()
+        addUpdateListener { phase = it.animatedValue as Float; invalidate() }
+    }
+
+    init {
+        isClickable = true
+        contentDescription = "Jarvis"
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        val cx = w / 2f
+        val cy = h / 2f
+        r = min(w, h) / 2f * 0.7f
+        if (r <= 0f) return
+        glow.shader = RadialGradient(cx, cy, r * 1.4f, intArrayOf(0x9900D8FF.toInt(), 0x0000D8FF), null, Shader.TileMode.CLAMP)
+        core.shader = RadialGradient(
+            cx, cy, r * 0.62f,
+            intArrayOf(0xFFFFFFFF.toInt(), 0xFF5EEBFF.toInt(), 0x0000A0C0),
+            floatArrayOf(0f, 0.4f, 1f), Shader.TileMode.CLAMP,
+        )
+        ring.strokeWidth = r * 0.07f
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (r <= 0f) return
+        val cx = width / 2f
+        val cy = height / 2f
+        val t = phase * 2f * PI.toFloat()
+        val pulse = 1f + 0.06f * sin(t * 3f)
+        canvas.save()
+        canvas.scale(pulse, pulse, cx, cy)
+        canvas.drawCircle(cx, cy, r * 1.4f, glow)
+        canvas.drawCircle(cx, cy, r * 0.62f, core)
+        canvas.restore()
+        for (i in 0..2) {
+            val rr = r * (0.78f + 0.11f * i)
+            oval.set(cx - rr, cy - rr, cx + rr, cy + rr)
+            val dir = if (i % 2 == 0) 1f else -1f
+            val start = phase * 360f * dir * (i + 1)
+            ring.alpha = 220 - 60 * i
+            canvas.drawArc(oval, start, 70f + 25f * i, false, ring)
+            canvas.drawArc(oval, start + 180f, 40f, false, ring)
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        anim.start()
+    }
+
+    override fun onDetachedFromWindow() {
+        anim.cancel()
+        super.onDetachedFromWindow()
+    }
+}
