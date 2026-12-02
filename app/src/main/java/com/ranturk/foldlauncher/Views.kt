@@ -112,7 +112,7 @@ class PageIndicator(ctx: Context) : View(ctx) {
 }
 
 /** Draws the Bing wallpaper filling the screen height, sliding sideways as you change pages. */
-class BackgroundView(ctx: Context) : View(ctx) {
+class BackgroundView(ctx: Context, private val dim: Int = 0x26000000) : View(ctx) {
     private var bmp: Bitmap? = null
     private var scroll = 0.5f
     private val m = Matrix()
@@ -140,7 +140,7 @@ class BackgroundView(ctx: Context) : View(ctx) {
         m.setScale(s, s)
         m.postTranslate(dx, dy)
         canvas.drawBitmap(b, m, paint)
-        canvas.drawColor(0x26000000)
+        if (dim != 0) canvas.drawColor(dim)
     }
 }
 

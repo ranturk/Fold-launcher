@@ -2,23 +2,40 @@ package com.ranturk.foldlauncher
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Outline
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.graphics.drawable.GradientDrawable
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.core.widget.doAfterTextChanged
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
@@ -41,15 +58,22 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
     private val trayCols = Prefs.dockCount(ctx)
     private val iconSize = ctx.dp(Prefs.iconSizeDp(ctx))
     private val cellH = iconSize + ctx.dp(32)
-    private val trayHeight = cellH * TRAY_ROWS
+    private val radius = ctx.dp(28).toFloat()
+    private var cornerRadius = radius
 
-    private val content = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    private val blur = BackgroundView(ctx, 0)
+    private val tint = View(ctx)
+    private val body = FrameLayout(ctx)
+    private val trayBlock = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    private val trayFrame = FrameLayout(ctx)
     private val tray = CellLayout(ctx, trayCols, TRAY_ROWS)
+    private val hint = TextView(ctx)
     private val rest = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
     private val search = EditText(ctx)
     private val pager = ViewPager2(ctx)
     private val dots = PageIndicator(ctx)
     private val results = RecyclerView(ctx)
+    private lateinit var torchIcon: ImageView
 
     private var keys: List<String> = emptyList()
     private var found: List<String> = emptyList()
@@ -63,20 +87,86 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
     private var vt: VelocityTracker? = null
     private var anim: ValueAnimator? = null
 
-    init {
-        setBackgroundColor(0xE6101418.toInt())
-        visibility = INVISIBLE
+    private val cameraManager = ctx.getSystemService(CameraManager::class.java)
+    private val torchId: String? = try {
+        cameraManager?.cameraIdList?.firstOrNull {
+            cameraManager!!.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        }
+    } catch (e: Exception) {
+        null
+    }
+    private var torchOn = false
+    private val torchCallback = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+            if (cameraId == torchId) {
+                torchOn = enabled
+                updateTorch()
+            }
+        }
+    }
 
+    init {
+        visibility = INVISIBLE
+        clipToOutline = true
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height + radius.toInt(), cornerRadius)
+            }
+        }
+
+        // Frosted glass: the wallpaper, blurred, held still while the sheet slides over it.
+        blur.setRenderEffect(RenderEffect.createBlurEffect(90f, 90f, Shader.TileMode.CLAMP))
+        addView(blur, LayoutParams(MATCH, MATCH))
+        tint.setBackgroundColor(SOLID_TINT)
+        addView(tint, LayoutParams(MATCH, MATCH))
+        addView(body, LayoutParams(MATCH, MATCH))
+
+        // ---- Tray (the "second tray" above the dock) ----
+        val handle = View(ctx).apply { background = rounded(0x66FFFFFF, ctx.dp(2).toFloat()) }
+        trayBlock.addView(handle, LinearLayout.LayoutParams(ctx.dp(40), ctx.dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = ctx.dp(10)
+            bottomMargin = ctx.dp(10)
+        })
         tray.listener = object : CellLayout.Listener {
             override fun onEmptyLongPress(cx: Int, cy: Int) = host.onTrayEmptyLongPress()
         }
-        content.addView(tray, LinearLayout.LayoutParams(MATCH, trayHeight))
+        hint.text = "Long-press here to pin favorite apps"
+        hint.textSize = 13f
+        hint.setTextColor(0x99FFFFFF.toInt())
+        hint.gravity = Gravity.CENTER
+        hint.setOnLongClickListener { host.onTrayEmptyLongPress(); true }
+        trayFrame.addView(tray, LayoutParams(MATCH, MATCH))
+        trayFrame.addView(hint, LayoutParams(MATCH, MATCH))
+        trayBlock.addView(trayFrame, LinearLayout.LayoutParams(MATCH, cellH))
 
+        val quick = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(ctx.dp(12), ctx.dp(4), ctx.dp(12), ctx.dp(12))
+        }
+        torchIcon = quickButton(quick, R.drawable.ic_flash, "Flashlight") { toggleTorch() }
+        quickButton(quick, R.drawable.ic_wifi, "Wi-Fi") { open(Intent(Settings.Panel.ACTION_WIFI)) }
+        quickButton(quick, R.drawable.ic_bluetooth, "Bluetooth") { open(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+        quickButton(quick, R.drawable.ic_settings, "Settings") { open(Intent(Settings.ACTION_SETTINGS)) }
+        if (torchId == null) (torchIcon.parent as View).visibility = GONE
+        trayBlock.addView(quick, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        // ---- Full drawer ----
         search.hint = "Search apps"
+        search.textSize = 15f
         search.setTextColor(Color.WHITE)
         search.setHintTextColor(0x99FFFFFF.toInt())
-        search.background = rounded(0x26FFFFFF, ctx.dp(24).toFloat())
-        search.setPadding(ctx.dp(20), 0, ctx.dp(20), 0)
+        search.background = GradientDrawable().apply {
+            setColor(0x1AFFFFFF)
+            cornerRadius = ctx.dp(22).toFloat()
+            setStroke(ctx.dp(1), 0x1FFFFFFF)
+        }
+        val searchIcon = ctx.getDrawable(R.drawable.ic_search)?.mutate()
+        searchIcon?.setTint(0x99FFFFFF.toInt())
+        search.setCompoundDrawablesRelativeWithIntrinsicBounds(searchIcon, null, null, null)
+        search.compoundDrawablePadding = ctx.dp(10)
+        search.setPadding(ctx.dp(16), 0, ctx.dp(16), 0)
         search.setSingleLine(true)
         search.imeOptions = EditorInfo.IME_ACTION_GO
         search.doAfterTextChanged { onQuery(it?.toString() ?: "") }
@@ -84,8 +174,8 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
             found.firstOrNull()?.let { host.launch(it, v) }
             true
         }
-        rest.addView(search, LinearLayout.LayoutParams(MATCH, ctx.dp(48)).apply {
-            setMargins(ctx.dp(16), ctx.dp(8), ctx.dp(16), ctx.dp(8))
+        rest.addView(search, LinearLayout.LayoutParams(MATCH, ctx.dp(44)).apply {
+            setMargins(ctx.dp(16), 0, ctx.dp(16), ctx.dp(12))
         })
 
         val frame = FrameLayout(ctx)
@@ -97,8 +187,9 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
         frame.addView(results, LayoutParams(MATCH, MATCH))
         rest.addView(frame, LinearLayout.LayoutParams(MATCH, 0, 1f))
         rest.addView(dots, LinearLayout.LayoutParams(MATCH, ctx.dp(20)))
-        content.addView(rest, LinearLayout.LayoutParams(MATCH, 0, 1f))
-        addView(content, LayoutParams(MATCH, MATCH))
+
+        body.addView(rest, LayoutParams(MATCH, MATCH))
+        body.addView(trayBlock, LayoutParams(MATCH, WRAP, Gravity.TOP))
 
         pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
@@ -107,8 +198,75 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
         })
     }
 
+    private fun quickButton(row: LinearLayout, icon: Int, label: String, onClick: () -> Unit): ImageView {
+        val col = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            isClickable = true
+            setOnClickListener { onClick() }
+        }
+        val img = ImageView(context).apply {
+            setImageResource(icon)
+            imageTintList = ColorStateList.valueOf(Color.WHITE)
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x24FFFFFF) }
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        col.addView(img, LinearLayout.LayoutParams(dp(46), dp(46)))
+        col.addView(TextView(context).apply {
+            text = label
+            textSize = 11f
+            setTextColor(0xCCFFFFFF.toInt())
+            gravity = Gravity.CENTER
+        }, LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(6) })
+        row.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f))
+        return img
+    }
+
+    private fun open(i: Intent) {
+        try {
+            context.startActivity(i)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun toggleTorch() {
+        val id = torchId ?: return
+        try {
+            cameraManager?.setTorchMode(id, !torchOn)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun updateTorch() {
+        (torchIcon.background as? GradientDrawable)?.setColor(if (torchOn) 0xFF5EEBFF.toInt() else 0x24FFFFFF)
+        torchIcon.imageTintList = ColorStateList.valueOf(if (torchOn) 0xFF0E1116.toInt() else Color.WHITE)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        try {
+            cameraManager?.registerTorchCallback(torchCallback, Handler(Looper.getMainLooper()))
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        try {
+            cameraManager?.unregisterTorchCallback(torchCallback)
+        } catch (_: Exception) {
+        }
+        super.onDetachedFromWindow()
+    }
+
+    fun setWallpaper(b: Bitmap?) {
+        blur.setBitmap(b)
+        tint.setBackgroundColor(if (b == null) SOLID_TINT else GLASS_TINT)
+    }
+
+    fun setWallpaperScroll(f: Float) = blur.setScroll(f)
+
     fun applyInsets(top: Int, bottom: Int) {
-        content.setPadding(0, top + dp(8), 0, bottom + dp(8))
+        rest.setPadding(0, top + dp(12), 0, bottom + dp(8))
     }
 
     // ---- Content ----
@@ -126,7 +284,12 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
         keys = orderedKeys(d)
         val trayKeys = d.tray.filter { repo.apps.containsKey(it) }.take(trayCols * TRAY_ROWS)
         tray.removeAllViews()
+        val trayRows = min(TRAY_ROWS, ceil(trayKeys.size / trayCols.toFloat()).toInt())
+        tray.rows = max(1, trayRows)
         trayKeys.forEachIndexed { i, k -> tray.addCell(icon(k, true), i % trayCols, i / trayCols, 1, 1) }
+        hint.visibility = if (trayKeys.isEmpty()) VISIBLE else GONE
+        trayFrame.layoutParams = trayFrame.layoutParams.apply { height = if (trayRows == 0) dp(48) else cellH * trayRows }
+        tray.requestLayout()
         pager.adapter?.notifyDataSetChanged()
         dots.count = pageCount()
         if (search.text.isNotEmpty()) onQuery(search.text.toString())
@@ -186,7 +349,7 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
 
     // ---- Position & animation ----
 
-    private fun trayOffset(): Float = max(0f, (height - content.paddingTop - trayHeight - host.dockHeight()).toFloat())
+    private fun trayOffset(): Float = max(0f, (height - trayBlock.height - host.dockHeight()).toFloat())
 
     fun isOpen() = visibility == VISIBLE
 
@@ -196,7 +359,14 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
         translationY = c
         visibility = if (c >= h) INVISIBLE else VISIBLE
         val to = trayOffset()
-        rest.alpha = if (to > 0f) (1f - c / to).coerceIn(0f, 1f) else 1f
+        val full = if (to > 0f) (1f - c / to).coerceIn(0f, 1f) else 1f
+        rest.alpha = full
+        rest.visibility = if (full < 0.05f) INVISIBLE else VISIBLE
+        trayBlock.alpha = 1f - full
+        trayBlock.visibility = if (full > 0.95f) INVISIBLE else VISIBLE
+        blur.translationY = -c
+        cornerRadius = radius * (1f - full)
+        invalidateOutline()
         host.onPanelMoved(c, to, h)
     }
 
@@ -308,5 +478,7 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
 
     companion object {
         const val TRAY_ROWS = 2
+        private const val SOLID_TINT = 0xF20E1116.toInt()
+        private const val GLASS_TINT = 0x990E1116.toInt()
     }
 }

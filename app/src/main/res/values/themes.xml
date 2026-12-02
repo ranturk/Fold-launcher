@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.FoldLauncher" parent="@android:style/Theme.Material.NoActionBar">
+    <style name="Theme.FoldLauncher" parent="@android:style/Theme.DeviceDefault.NoActionBar">
         <item name="android:windowShowWallpaper">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowNoTitle">true</item>
@@ -11,7 +11,11 @@
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
 
-    <style name="Theme.FoldLauncher.Picker" parent="@android:style/Theme.Material" />
+    <style name="Theme.FoldLauncher.Picker" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/sheet</item>
+        <item name="android:statusBarColor">@color/sheet</item>
+        <item name="android:navigationBarColor">@color/sheet</item>
+    </style>
 
     <style name="Theme.FoldLauncher.Settings" parent="Theme.AppCompat.DayNight.DarkActionBar" />
 </resources>

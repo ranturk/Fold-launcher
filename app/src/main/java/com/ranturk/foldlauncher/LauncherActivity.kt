@@ -210,7 +210,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
                 val p = position + positionOffset
                 val total = pagerCount() - 1
-                bg.setScroll(if (total > 0) p / total else 0.5f)
+                val f = if (total > 0) p / total else 0.5f
+                bg.setScroll(f)
+                panel.setWallpaperScroll(f)
                 dots.setPosition(p)
             }
         })
@@ -889,12 +891,18 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val f = if (Prefs.bool(this, "bing_enabled", true)) BingWallpaper.fileFor(this, profile) else null
         if (f == null) {
             bg.setBitmap(null)
+            panel.setWallpaper(null)
             return
         }
         val target = resources.displayMetrics.heightPixels
         thread {
             val bmp = decodeSampled(f, target)
-            runOnUiThread { if (!isDestroyed) bg.setBitmap(bmp) }
+            runOnUiThread {
+                if (!isDestroyed) {
+                    bg.setBitmap(bmp)
+                    panel.setWallpaper(bmp)
+                }
+            }
         }
     }
 
