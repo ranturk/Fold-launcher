@@ -1,7 +1,7 @@
 package com.ranturk.foldlauncher
 
 import android.content.Context
-import com.google.mlkit.genai.prompt.FeatureStatus
+import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.prompt.Generation
 import org.json.JSONObject
 import java.net.HttpURLConnection
