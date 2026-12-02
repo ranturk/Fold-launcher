@@ -8,4 +8,6 @@
     </string-array>
     <string-array name="no_packs"><item>System icons</item></string-array>
     <string-array name="no_packs_values"><item></item></string-array>
+    <string-array name="orb_actions"><item>Jarvis chat</item><item>Claude app</item></string-array>
+    <string-array name="orb_action_values"><item>jarvis</item><item>claude</item></string-array>
 </resources>

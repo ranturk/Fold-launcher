@@ -1,6 +1,6 @@
 package com.ranturk.foldlauncher
 
-import android.animation.ValueAnimator
+import android.animation.TimeAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -177,7 +177,7 @@ class BackgroundView(ctx: Context, private val dim: Int = 0x26000000) : View(ctx
     }
 }
 
-/** Placeholder Jarvis orb: a glowing core with rotating rings. */
+/** Jarvis orb: a glowing core with rotating rings. Spins faster and glows brighter while thinking. */
 class OrbView(ctx: Context) : View(ctx) {
     private var phase = 0f
     private var r = 0f
@@ -189,11 +189,12 @@ class OrbView(ctx: Context) : View(ctx) {
         color = 0xFF7FF6FF.toInt()
     }
     private val oval = RectF()
-    private val anim = ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = 6000
-        repeatCount = ValueAnimator.INFINITE
-        interpolator = LinearInterpolator()
-        addUpdateListener { phase = it.animatedValue as Float; invalidate() }
+    var thinking = false
+    private val anim = TimeAnimator().apply {
+        setTimeListener { _, _, dt ->
+            phase = (phase + dt / 6000f * (if (thinking) 3.5f else 1f)) % 1f
+            invalidate()
+        }
     }
 
     init {
@@ -220,7 +221,7 @@ class OrbView(ctx: Context) : View(ctx) {
         val cx = width / 2f
         val cy = height / 2f
         val t = phase * 2f * PI.toFloat()
-        val pulse = 1f + 0.06f * sin(t * 3f)
+        val pulse = 1f + (if (thinking) 0.12f else 0.06f) * sin(t * 3f)
         canvas.save()
         canvas.scale(pulse, pulse, cx, cy)
         canvas.drawCircle(cx, cy, r * 1.4f, glow)

@@ -6,7 +6,13 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import android.content.ComponentName
+import android.text.InputType
+import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 
@@ -47,6 +53,39 @@ class SettingsFragment : PreferenceFragmentCompat() {
             lp.entries = (listOf<CharSequence>("System icons") + packs.map { it.second }).toTypedArray()
             lp.entryValues = (listOf<CharSequence>("") + packs.map { it.first }).toTypedArray()
             if (packs.isEmpty()) lp.summary = "No icon packs installed. Get one from the Play Store."
+        }
+        findPreference<EditTextPreference>("ha_token")?.let { p ->
+            p.setOnBindEditTextListener {
+                it.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            p.setSummaryProvider { if ((it as EditTextPreference).text.isNullOrBlank()) "Not set" else "Saved" }
+        }
+        click("jarvis_test") {
+            val ctx = requireContext().applicationContext
+            Toast.makeText(ctx, "Testing…", Toast.LENGTH_SHORT).show()
+            CoroutineScope(Dispatchers.Main).launch {
+                val nano = withContext(Dispatchers.IO) { NanoBrain.status() }
+                val ha = withContext(Dispatchers.IO) {
+                    if (HomeAssistant.configured(ctx)) HomeAssistant.process(ctx, "What time is it?") else null
+                }
+                val ai = when (nano) {
+                    "ready" -> "On-device AI: ready"
+                    "downloading" -> "On-device AI: downloading, try again in a few minutes"
+                    else -> "On-device AI: not available on this phone (Jarvis will use Home Assistant directly)"
+                }
+                val haLine = when {
+                    ha == null -> "Home Assistant: not set up"
+                    ha.error -> "Home Assistant: ${ha.speech}"
+                    else -> "Home Assistant: connected. It said \"${ha.speech}\""
+                }
+                if (isAdded) {
+                    android.app.AlertDialog.Builder(requireContext())
+                        .setTitle("Jarvis test")
+                        .setMessage("$ai\n\n$haLine")
+                        .setPositiveButton("OK", null)
+                        .show()
+                }
+            }
         }
         findPreference<Preference>("version")?.summary = "Build ${BuildConfig.VERSION_CODE}"
         findPreference<Preference>("bing_enabled")?.setOnPreferenceChangeListener { _, _ ->

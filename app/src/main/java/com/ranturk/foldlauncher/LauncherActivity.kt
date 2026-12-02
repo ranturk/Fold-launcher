@@ -44,6 +44,12 @@ import android.window.OnBackInvokedDispatcher
 import androidx.core.view.drawToBitmap
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -115,6 +121,12 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private val handler = Handler(Looper.getMainLooper())
     private var flipDir = 0
     private val flipRunnable = Runnable { doFlip() }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var orb: OrbView? = null
+    private var jarvis: JarvisPanel? = null
+    private val history = ArrayList<Pair<Boolean, String>>()
+    private var imeBottom = 0
 
     // ---------------------------------------------------------------- lifecycle
 
@@ -189,6 +201,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         repo.removeListener(appsListener)
         Prefs.sp(this).unregisterOnSharedPreferenceChangeListener(this)
         handler.removeCallbacksAndMessages(null)
+        scope.cancel()
         popup?.dismiss()
         widgets.clearViews()
         super.onDestroy()
@@ -213,6 +226,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private fun handleBack() {
         when {
             popup?.isShowing == true -> popup?.dismiss()
+            jarvis != null -> closeJarvis()
             resizeFrame != null -> dismissResize()
             panel.isOpen() -> panel.close()
         }
@@ -221,6 +235,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     /** Close popups, resize handles and any drag in progress. */
     private fun cancelTransient() {
         popup?.dismiss()
+        closeJarvis()
         dismissResize()
         endDrag()
     }
@@ -310,7 +325,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()
             ).top
             val bottom = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
+            imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom
             applyInsets(top, bottom)
+            layoutJarvis()
             insets
         }
         setContentView(root)
@@ -467,9 +484,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val mid = dockCount / 2
         for (i in 0 until dockCount) {
             if (i == mid) {
-                val orb = OrbView(this)
-                orb.setOnClickListener { toast("Jarvis arrives in the next build") }
-                dock.addView(orb, LinearLayout.LayoutParams(0, MATCH, 1.2f))
+                val o = OrbView(this)
+                o.setOnClickListener { orbAction(primary = true) }
+                o.setOnLongClickListener { orbAction(primary = false); true }
+                orb = o
+                dock.addView(o, LinearLayout.LayoutParams(0, MATCH, 1.2f))
             }
             val item = home.dock.getOrNull(i)
             val v = item?.let { viewForItem(it, Source.DOCK, i) } ?: View(this).apply {
@@ -1538,11 +1557,116 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
     }
 
+    // ---------------------------------------------------------------- Jarvis
+
+    /** Tap does the chosen orb action; long-press does the other one. */
+    private fun orbAction(primary: Boolean) {
+        val prefClaude = Prefs.sp(this).getString("orb_action", "jarvis") == "claude"
+        if (prefClaude == primary) openClaude() else toggleJarvis()
+    }
+
+    private fun openClaude() {
+        closeJarvis()
+        val i = packageManager.getLaunchIntentForPackage(CLAUDE_PKG)
+        if (i != null) {
+            startActivity(i)
+        } else {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$CLAUDE_PKG")))
+            } catch (e: Exception) {
+                toast("Install the Claude app from the Play Store first")
+            }
+        }
+    }
+
+    private fun toggleJarvis() {
+        if (jarvis != null) closeJarvis() else openJarvis()
+    }
+
+    private fun openJarvis() {
+        if (jarvis != null) return
+        panel.close()
+        val p = JarvisPanel(this, onSend = { askJarvis(it) }, onClose = { closeJarvis() })
+        jarvis = p
+        root.addView(p, FrameLayout.LayoutParams(MATCH, dp(420), Gravity.BOTTOM).apply {
+            marginStart = dp(12)
+            marginEnd = dp(12)
+        })
+        layoutJarvis()
+        if (history.isEmpty()) history.add(false to JarvisBrain.greeting(this))
+        history.forEach { (user, text) -> p.addMessage(text, user) }
+        p.setStatus(if (HomeAssistant.configured(this)) "Connected to Home Assistant" else "Home Assistant not set up")
+        scope.launch {
+            val nano = withContext(Dispatchers.IO) { NanoBrain.status() }
+            val ha = if (HomeAssistant.configured(this@LauncherActivity)) "Home Assistant" else "Home Assistant not set up"
+            val ai = when (nano) {
+                "ready" -> "On-device AI"
+                "downloading" -> "On-device AI downloading"
+                else -> "Basic mode"
+            }
+            jarvis?.setStatus("$ai · $ha")
+        }
+        p.focusInput()
+    }
+
+    private fun closeJarvis() {
+        val p = jarvis ?: return
+        jarvis = null
+        p.hideKeyboard()
+        root.removeView(p)
+        orb?.thinking = false
+    }
+
+    private fun layoutJarvis() {
+        val p = jarvis ?: return
+        val lp = p.layoutParams as FrameLayout.LayoutParams
+        val dockTop = if (dock.height > 0) dock.height else dockH
+        val bottom = max(imeBottom, dockTop) + dp(8)
+        lp.bottomMargin = bottom
+        val avail = root.height - topInset - dp(16) - bottom
+        lp.height = if (avail > 0) min(dp(460), avail).coerceAtLeast(dp(180)) else dp(420)
+        p.layoutParams = lp
+    }
+
+    private fun askJarvis(text: String) {
+        val p = jarvis ?: return
+        if (text.equals("new conversation", true) || text.equals("reset", true)) {
+            HomeAssistant.resetConversation()
+        }
+        history.add(true to text)
+        p.addMessage(text, true)
+        p.setThinking(true)
+        orb?.thinking = true
+        val app = applicationContext
+        scope.launch {
+            val reply = try {
+                withContext(Dispatchers.IO) { JarvisBrain.respond(app, text) }
+            } catch (e: Exception) {
+                "Something went wrong on my end. Please try again."
+            }
+            history.add(false to reply)
+            orb?.thinking = false
+            jarvis?.setThinking(false)
+            jarvis?.addMessage(reply, false)
+        }
+    }
+
     // ---------------------------------------------------------------- GestureFrame.Callback
 
-    override fun canIntercept() = !panel.isOpen() && pager.currentItem != 0 && resizeFrame == null && drag == null
+    override fun canIntercept() =
+        !panel.isOpen() && pager.currentItem != 0 && resizeFrame == null && drag == null && jarvis == null
 
     override fun onOutsideTap(y: Float): Boolean {
+        val j = jarvis
+        if (j != null) {
+            val r = viewRect(j)
+            val o = orb?.let { viewRect(it) }
+            if (!r.contains(root.lastX.toInt(), y.toInt()) && (o == null || !o.contains(root.lastX.toInt(), y.toInt()))) {
+                closeJarvis()
+                return true
+            }
+            return false
+        }
         if (panel.isOpen() && y < panel.translationY) {
             panel.close()
             return true
@@ -1589,5 +1713,6 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     companion object {
         private const val ZONE_IDLE = 0xE61A1E25.toInt()
         private const val ZONE_HOT = 0xF2E5484D.toInt()
+        private const val CLAUDE_PKG = "com.anthropic.claude"
     }
 }

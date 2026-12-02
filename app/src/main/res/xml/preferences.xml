@@ -21,6 +21,43 @@
             app:title="Allow double-tap to lock" />
     </PreferenceCategory>
 
+    <PreferenceCategory app:title="Jarvis">
+        <ListPreference
+            app:defaultValue="jarvis"
+            app:entries="@array/orb_actions"
+            app:entryValues="@array/orb_action_values"
+            app:key="orb_action"
+            app:title="Tapping the orb opens"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            app:dialogMessage="Your Nabu Casa address, like https://abc123.ui.nabu.casa"
+            app:key="ha_url"
+            app:title="Home Assistant address"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            app:dialogMessage="In Home Assistant, open your profile › Security › Long-lived access tokens › Create token, and paste it here."
+            app:key="ha_token"
+            app:title="Home Assistant token" />
+        <EditTextPreference
+            app:dialogMessage="Leave blank to use your default Assist agent."
+            app:key="ha_agent"
+            app:title="Conversation agent (optional)"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            app:defaultValue="sir"
+            app:key="jarvis_name"
+            app:title="What Jarvis calls you"
+            app:useSimpleSummaryProvider="true" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:key="jarvis_nano"
+            app:summary="Gemini Nano understands requests and gives Jarvis his personality, if your phone supports it"
+            app:title="Use on-device AI" />
+        <Preference
+            app:key="jarvis_test"
+            app:title="Test Jarvis" />
+    </PreferenceCategory>
+
     <PreferenceCategory app:title="Icons">
         <ListPreference
             app:defaultValue=""
