@@ -77,7 +77,10 @@ class AppRepository(private val ctx: Context) {
     /** A fresh copy of the app's icon, safe to use in one view. */
     fun icon(key: String): Drawable? {
         val e = apps[key] ?: return null
-        val cs = iconCache[key] ?: e.info.getBadgedIcon(0)?.constantState?.also { iconCache[key] = it }
+        val cs = iconCache[key] ?: run {
+            val base = e.info.getBadgedIcon(0)
+            (IconPack.iconFor(ctx, e.component, base) ?: base)?.constantState
+        }?.also { iconCache[key] = it }
         return cs?.newDrawable(ctx.resources)?.mutate() ?: e.info.getBadgedIcon(0)
     }
 

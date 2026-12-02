@@ -21,6 +21,24 @@
             app:title="Allow double-tap to lock" />
     </PreferenceCategory>
 
+    <PreferenceCategory app:title="Icons">
+        <ListPreference
+            app:defaultValue=""
+            app:entries="@array/no_packs"
+            app:entryValues="@array/no_packs_values"
+            app:key="icon_pack"
+            app:title="Icon pack"
+            app:useSimpleSummaryProvider="true" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:key="badges"
+            app:title="Notification badges" />
+        <Preference
+            app:key="badge_access"
+            app:summary="Turn on notification access for Fold Launcher so badges can count notifications"
+            app:title="Allow notification badges" />
+    </PreferenceCategory>
+
     <PreferenceCategory app:title="Inner screen">
         <ListPreference app:defaultValue="6" app:entries="@array/counts" app:entryValues="@array/counts"
             app:key="grid_cols_inner" app:title="Home screen columns" app:useSimpleSummaryProvider="true" />

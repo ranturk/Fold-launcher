@@ -59,6 +59,39 @@ class IconView(ctx: Context, showLabel: Boolean, iconSize: Int) : LinearLayout(c
         super.setPressed(pressed)
         image.alpha = if (pressed) 0.6f else 1f
     }
+
+    private var badge = 0
+    private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFF4D58.toInt() }
+    private val badgeRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = 0x660E1116
+    }
+    private val badgeText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textAlign = Paint.Align.CENTER
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
+
+    fun setBadge(n: Int) {
+        if (n != badge) {
+            badge = n
+            invalidate()
+        }
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        if (badge <= 0 || image.width == 0) return
+        val r = image.width * 0.19f
+        val cx = image.right - r * 0.55f
+        val cy = image.top + r * 0.55f
+        canvas.drawCircle(cx, cy, r, badgePaint)
+        badgeRing.strokeWidth = r * 0.18f
+        canvas.drawCircle(cx, cy, r, badgeRing)
+        val text = if (badge > 99) "99+" else badge.toString()
+        badgeText.textSize = r * (if (text.length > 2) 0.85f else 1.15f)
+        canvas.drawText(text, cx, cy - (badgeText.descent() + badgeText.ascent()) / 2f, badgeText)
+    }
 }
 
 /** Folder icon: up to four app icons in a 2x2 grid on a frosted tile. */

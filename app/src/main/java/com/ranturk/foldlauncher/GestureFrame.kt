@@ -16,6 +16,20 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
         fun onDragStart()
         fun onDrag(dy: Float)
         fun onDragEnd(vy: Float)
+        fun isItemDragging(): Boolean
+        fun onItemDrag(action: Int, x: Float, y: Float)
+    }
+
+    /** Last touch position, used to start an item drag from wherever the finger is. */
+    var lastX = 0f
+        private set
+    var lastY = 0f
+        private set
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        lastX = ev.x
+        lastY = ev.y
+        return super.dispatchTouchEvent(ev)
     }
 
     var callback: Callback? = null
@@ -26,6 +40,10 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
     private var vt: VelocityTracker? = null
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (callback?.isItemDragging() == true) {
+            callback?.onItemDrag(ev.actionMasked, ev.x, ev.y)
+            return true
+        }
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = ev.x; downY = ev.y; mode = NONE
@@ -46,6 +64,10 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
     }
 
     override fun onTouchEvent(ev: MotionEvent): Boolean {
+        if (callback?.isItemDragging() == true) {
+            callback?.onItemDrag(ev.actionMasked, ev.x, ev.y)
+            return true
+        }
         when (ev.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
                 vt?.addMovement(ev)

@@ -56,11 +56,16 @@ class HomeLayout(
 
 /** Saves layouts as JSON files. Cover and inner screens each get their own home layout. */
 object Store {
+    class DrawerFolder(var title: String, val apps: MutableList<String>)
+
     class DrawerData(
         val order: MutableList<String>,
         val hidden: MutableSet<String>,
         val tray: MutableList<String>,
+        val folders: MutableMap<String, DrawerFolder> = LinkedHashMap(),
     )
+
+    const val FOLDER_PREFIX = "folder:"
 
     private fun file(c: Context, name: String) = File(c.filesDir, name)
 
@@ -116,10 +121,18 @@ object Store {
 
     fun loadDrawer(c: Context): DrawerData {
         val o = read(c, "drawer.json")
+        val folders = LinkedHashMap<String, DrawerFolder>()
+        o?.optJSONObject("folders")?.let { f ->
+            for (id in f.keys()) {
+                val fo = f.getJSONObject(id)
+                folders[id] = DrawerFolder(fo.optString("title", "Folder"), strings(fo.optJSONArray("apps")))
+            }
+        }
         return DrawerData(
             strings(o?.optJSONArray("order")),
             strings(o?.optJSONArray("hidden")).toMutableSet(),
             strings(o?.optJSONArray("tray")),
+            folders,
         )
     }
 
@@ -128,6 +141,14 @@ object Store {
         o.put("order", JSONArray().apply { d.order.forEach { put(it) } })
         o.put("hidden", JSONArray().apply { d.hidden.forEach { put(it) } })
         o.put("tray", JSONArray().apply { d.tray.forEach { put(it) } })
+        o.put("folders", JSONObject().apply {
+            d.folders.forEach { (id, f) ->
+                put(id, JSONObject().apply {
+                    put("title", f.title)
+                    put("apps", JSONArray().apply { f.apps.forEach { put(it) } })
+                })
+            }
+        })
         write(c, "drawer.json", o)
     }
 }

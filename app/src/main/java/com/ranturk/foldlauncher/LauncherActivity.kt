@@ -9,15 +9,25 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.UserHandle
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -26,21 +36,52 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
+import androidx.core.view.drawToBitmap
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import kotlin.concurrent.thread
+import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     SharedPreferences.OnSharedPreferenceChangeListener {
 
     private enum class Source { HOME, DOCK }
+    private enum class DragSrc { HOME, DOCK, DRAWER, TRAY }
+
+    private sealed class DropTarget {
+        object Remove : DropTarget()
+        class Cell(val page: Int, val cx: Int, val cy: Int) : DropTarget()
+        class Merge(val target: Item) : DropTarget()
+        class Dock(val slot: Int) : DropTarget()
+        class Drawer(val index: Int, val merge: Boolean) : DropTarget()
+    }
+
+    private class Drag(
+        val src: DragSrc,
+        val item: Item?,
+        val key: String?,
+        val view: View,
+        val float: ImageView,
+        val offX: Float,
+        val offY: Float,
+        val srcIndex: Int,
+        val startX: Float,
+        val startY: Float,
+    ) {
+        var moved = false
+        var homeMode = false
+        var target: DropTarget? = null
+    }
 
     private val repo get() = LauncherApp.instance.apps
 
@@ -53,6 +94,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private lateinit var dots: PageIndicator
     private lateinit var dock: LinearLayout
     private lateinit var panel: DrawerPanel
+    private lateinit var dropZone: TextView
     private lateinit var widgets: WidgetController
 
     private var cols = 4
@@ -60,10 +102,19 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private var dockCount = 6
     private var iconSize = 0
     private var dockH = 0
-    private var pendingMove: Item? = null
+    private var topInset = 0
+    private var slop = 0
     private var needsRecreate = false
     private var lastStop = 0L
     private val appsListener: () -> Unit = { refreshAll() }
+
+    private val dockSlots = ArrayList<View>()
+    private var drag: Drag? = null
+    private var popup: PopupWindow? = null
+    private var resizeFrame: ResizeFrame? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private var flipDir = 0
+    private val flipRunnable = Runnable { doFlip() }
 
     // ---------------------------------------------------------------- lifecycle
 
@@ -76,6 +127,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         dockCount = Prefs.dockCount(this)
         iconSize = dp(Prefs.iconSizeDp(this))
         dockH = iconSize + dp(28)
+        slop = ViewConfiguration.get(this).scaledTouchSlop
+        Badges.enabled = Prefs.bool(this, "badges", true)
 
         val firstRun = !Store.hasHome(this, profile)
         home = Store.loadHome(this, profile)
@@ -118,6 +171,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         UpdateChecker.maybeCheck(this)
     }
 
+    override fun onPause() {
+        super.onPause()
+        cancelTransient()
+    }
+
     override fun onStop() {
         super.onStop()
         try {
@@ -130,6 +188,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     override fun onDestroy() {
         repo.removeListener(appsListener)
         Prefs.sp(this).unregisterOnSharedPreferenceChangeListener(this)
+        handler.removeCallbacksAndMessages(null)
+        popup?.dismiss()
         widgets.clearViews()
         super.onDestroy()
     }
@@ -141,7 +201,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        pendingMove = null
+        cancelTransient()
         if (panel.isOpen()) panel.close() else if (pager.currentItem != 1) pager.setCurrentItem(1, true)
     }
 
@@ -152,15 +212,32 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun handleBack() {
         when {
-            pendingMove != null -> { pendingMove = null; toast("Move cancelled") }
+            popup?.isShowing == true -> popup?.dismiss()
+            resizeFrame != null -> dismissResize()
             panel.isOpen() -> panel.close()
         }
+    }
+
+    /** Close popups, resize handles and any drag in progress. */
+    private fun cancelTransient() {
+        popup?.dismiss()
+        dismissResize()
+        endDrag()
     }
 
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
         if (key == null) return
         when {
             key == "bing_updated" || key == "bing_enabled" || key == "bing_different" -> loadBackground()
+            key == "badges" -> {
+                Badges.enabled = Prefs.bool(this, "badges", true)
+                Badges.refresh()
+            }
+            key == "icon_pack" -> {
+                IconPack.reset()
+                repo.clearIcons()
+                needsRecreate = true
+            }
             key == "dock_count" || key == "hide_status_bar" || key.startsWith("grid_") ||
                 key.startsWith("drawer_cols") || key.startsWith("drawer_rows") -> needsRecreate = true
         }
@@ -205,6 +282,17 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         root.addView(dock, FrameLayout.LayoutParams(MATCH, dockH, Gravity.BOTTOM))
         buildDock()
 
+        dropZone = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setPadding(dp(22), 0, dp(22), 0)
+            background = rounded(ZONE_IDLE, dp(22).toFloat())
+            elevation = dp(6).toFloat()
+            visibility = View.GONE
+        }
+        root.addView(dropZone, FrameLayout.LayoutParams(WRAP, dp(44), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+
         dots.count = pagerCount()
         pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
@@ -230,6 +318,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     }
 
     private fun applyInsets(top: Int, bottom: Int) {
+        topInset = top
         (dock.layoutParams as FrameLayout.LayoutParams).height = dockH + bottom
         dock.setPadding(dp(8), 0, dp(8), bottom)
         (dots.layoutParams as FrameLayout.LayoutParams).bottomMargin = dockH + bottom
@@ -237,6 +326,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             topMargin = top + dp(8)
             bottomMargin = dockH + bottom + dp(16)
         }
+        (dropZone.layoutParams as FrameLayout.LayoutParams).topMargin = top + dp(8)
         panel.applyInsets(top, bottom)
         root.requestLayout()
     }
@@ -263,12 +353,20 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
     }
 
+    private fun pageLayouts(): List<CellLayout> {
+        val rv = pager.getChildAt(0) as? RecyclerView ?: return emptyList()
+        return (0 until rv.childCount).mapNotNull { ((rv.getChildAt(it) as? FrameLayout)?.getChildAt(0)) as? CellLayout }
+    }
+
+    private fun currentCellLayout(): CellLayout? {
+        val rv = pager.getChildAt(0) as? RecyclerView ?: return null
+        val holder = rv.findViewHolderForAdapterPosition(pager.currentItem) as? FrameHolder ?: return null
+        return holder.frame.getChildAt(0) as? CellLayout
+    }
+
     private fun buildPage(index: Int): View {
         val cl = CellLayout(this, cols, rows)
         cl.listener = object : CellLayout.Listener {
-            override fun onEmptyTap(cx: Int, cy: Int) {
-                pendingMove?.let { moveItemTo(it, index, cx, cy) }
-            }
             override fun onEmptyLongPress(cx: Int, cy: Int) = homeMenu(index, cx, cy)
             override fun onDoubleTap() = lockScreen()
         }
@@ -282,32 +380,49 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun viewForItem(item: Item, source: Source, index: Int): View? {
         val labels = source == Source.HOME
-        return when (item.type) {
+        val src = if (source == Source.HOME) DragSrc.HOME else DragSrc.DOCK
+        val v: View = when (item.type) {
             Item.APP -> {
                 val key = item.key ?: return null
                 if (!repo.apps.containsKey(key)) return null
                 IconView(this, labels, iconSize).apply {
                     bind(repo.icon(key), repo.label(key))
+                    Badges.bind(this, listOf(key))
                     setOnClickListener { repo.launch(key, it) }
-                    setOnLongClickListener { appMenu(item, source, index); true }
+                    setOnLongClickListener {
+                        startDrag(it, src, item, key, index)
+                        showPopup(viewRect(it), repo.label(key), appOptions(item, source, index))
+                        true
+                    }
                 }
             }
             Item.FOLDER -> IconView(this, labels, iconSize).apply {
-                bind(folderIcon(item), item.title ?: "Folder")
-                setOnClickListener { openFolder(item) }
-                setOnLongClickListener { folderMenu(item, source, index); true }
+                bind(folderIcon(item.apps), item.title ?: "Folder")
+                Badges.bind(this, item.apps)
+                setOnClickListener { openHomeFolder(item) }
+                setOnLongClickListener {
+                    startDrag(it, src, item, null, index)
+                    showPopup(viewRect(it), item.title ?: "Folder", folderOptions(item, source, index))
+                    true
+                }
             }
             Item.WIDGET -> {
-                val v = widgets.viewFor(item.widgetId) ?: return null
-                (v.parent as? ViewGroup)?.removeView(v)
-                v.setOnLongClickListener { widgetMenu(item); true }
-                v
+                val w = widgets.viewFor(item.widgetId) ?: return null
+                (w.parent as? ViewGroup)?.removeView(w)
+                w.setOnLongClickListener {
+                    startDrag(it, DragSrc.HOME, item, null, index)
+                    showPopup(viewRect(it), null, widgetOptions(item))
+                    true
+                }
+                w
             }
-            else -> null
+            else -> return null
         }
+        v.alpha = if (drag?.item === item) 0.25f else 1f
+        return v
     }
 
-    private fun folderIcon(item: Item) = FolderIconDrawable(item.apps.take(4).mapNotNull { repo.icon(it) })
+    private fun folderIcon(apps: List<String>) = FolderIconDrawable(apps.take(4).mapNotNull { repo.icon(it) })
 
     private fun buildFeed(): View {
         val scroll = ScrollView(this)
@@ -326,7 +441,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         for (item in home.feed) {
             val v = widgets.viewFor(item.widgetId) ?: continue
             (v.parent as? ViewGroup)?.removeView(v)
-            v.setOnLongClickListener { feedMenu(item); true }
+            v.setOnLongClickListener { showPopup(viewRect(it), null, feedOptions(item)); true }
             val card = FrameLayout(this)
             card.background = rounded(0x33000000, dp(20).toFloat())
             card.clipToOutline = true
@@ -348,6 +463,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun buildDock() {
         dock.removeAllViews()
+        dockSlots.clear()
         val mid = dockCount / 2
         for (i in 0 until dockCount) {
             if (i == mid) {
@@ -357,9 +473,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             }
             val item = home.dock.getOrNull(i)
             val v = item?.let { viewForItem(it, Source.DOCK, i) } ?: View(this).apply {
-                setOnLongClickListener { dockEmptyMenu(i); true }
+                setOnLongClickListener { showPopup(viewRect(it), null, dockEmptyOptions(i)); true }
             }
             dock.addView(v, LinearLayout.LayoutParams(0, MATCH, 1f))
+            dockSlots.add(v)
         }
     }
 
@@ -384,6 +501,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     }
 
     private fun saveDrawer() {
+        cleanupDrawerFolders()
         Store.saveDrawer(this, drawer)
         panel.refresh(drawer)
     }
@@ -422,6 +540,39 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
     }
 
+    private fun mergeInto(target: Item, key: String) {
+        if (target.type == Item.APP) {
+            val first = target.key ?: return
+            if (first == key) return
+            target.type = Item.FOLDER
+            target.key = null
+            target.apps.clear()
+            target.apps.add(first)
+            target.apps.add(key)
+            target.title = "Folder"
+        } else if (target.type == Item.FOLDER && !target.apps.contains(key)) {
+            target.apps.add(key)
+        }
+    }
+
+    private fun cleanupDrawerFolders() {
+        val known = repo.apps
+        val ids = drawer.folders.keys.toList()
+        for (id in ids) {
+            val f = drawer.folders[id] ?: continue
+            f.apps.retainAll { known.containsKey(it) }
+            val token = Store.FOLDER_PREFIX + id
+            if (f.apps.size <= 1) {
+                drawer.folders.remove(id)
+                val i = drawer.order.indexOf(token)
+                if (i >= 0) {
+                    drawer.order.removeAt(i)
+                    if (f.apps.size == 1) drawer.order.add(i, f.apps[0])
+                }
+            }
+        }
+    }
+
     private fun normalize() {
         val known = repo.apps
         if (known.isNotEmpty()) {
@@ -443,6 +594,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 }
             }
             drawer.tray.retainAll { ok(it) }
+            cleanupDrawerFolders()
         }
         while (home.dock.size < dockCount) home.dock.add(null)
         while (home.dock.size > dockCount) {
@@ -478,6 +630,759 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         return repo.findByPackage(pkg)
     }
 
+    // ---------------------------------------------------------------- drag and drop
+
+    override fun isItemDragging() = drag != null
+
+    private fun startDrag(v: View, src: DragSrc, item: Item?, key: String?, srcIndex: Int) {
+        if (drag != null || resizeFrame != null) return
+        val bmp = try {
+            v.drawToBitmap()
+        } catch (e: Exception) {
+            return
+        }
+        val loc = IntArray(2)
+        v.getLocationInWindow(loc)
+        val iv = ImageView(this)
+        iv.setImageBitmap(bmp)
+        iv.alpha = 0.95f
+        iv.scaleX = 1.08f
+        iv.scaleY = 1.08f
+        iv.elevation = dp(10).toFloat()
+        root.addView(iv, FrameLayout.LayoutParams(v.width, v.height))
+        iv.x = loc[0].toFloat()
+        iv.y = loc[1].toFloat()
+        val x = root.lastX
+        val y = root.lastY
+        drag = Drag(src, item, key, v, iv, x - loc[0], y - loc[1], srcIndex, x, y)
+        v.alpha = 0.25f
+    }
+
+    override fun onItemDrag(action: Int, x: Float, y: Float) {
+        when (action) {
+            MotionEvent.ACTION_MOVE -> dragMove(x, y)
+            MotionEvent.ACTION_UP -> dragDrop()
+            MotionEvent.ACTION_CANCEL -> endDrag()
+        }
+    }
+
+    private fun dragType(d: Drag): String = when (d.src) {
+        DragSrc.HOME, DragSrc.DOCK -> d.item?.type ?: Item.APP
+        else -> if (d.key?.startsWith(Store.FOLDER_PREFIX) == true) Item.FOLDER else Item.APP
+    }
+
+    private fun dragAppKey(d: Drag): String? = if (dragType(d) != Item.APP) null else when (d.src) {
+        DragSrc.HOME, DragSrc.DOCK -> d.item?.key
+        else -> d.key
+    }
+
+    private fun dragMove(x: Float, y: Float) {
+        val d = drag ?: return
+        if (!d.moved) {
+            if (hypot(x - d.startX, y - d.startY) < slop) return
+            d.moved = true
+            popup?.dismiss()
+            if (d.src == DragSrc.TRAY) {
+                d.homeMode = true
+                panel.close()
+            }
+            showDropZone(d)
+        }
+        d.float.x = x - d.offX
+        d.float.y = y - d.offY
+
+        if (d.src == DragSrc.DRAWER && !d.homeMode) {
+            if (y < panel.gridTop()) {
+                // Dragged above the app grid: switch to placing it on the home screen.
+                d.homeMode = true
+                panel.clearHover()
+                panel.close()
+                dropZone.visibility = View.GONE
+                d.target = null
+                return
+            }
+            drawerHover(d, x, y)
+            return
+        }
+
+        if (dropZone.visibility == View.VISIBLE && y < dropZone.bottom + dp(16)) {
+            clearTargets()
+            scheduleFlip(0)
+            setZoneHot(true)
+            d.target = DropTarget.Remove
+            return
+        }
+        setZoneHot(false)
+        homeHover(d, x, y)
+    }
+
+    private fun showDropZone(d: Drag) {
+        when (d.src) {
+            DragSrc.HOME, DragSrc.DOCK -> {
+                dropZone.text = "✕   Remove"
+                dropZone.visibility = View.VISIBLE
+            }
+            DragSrc.DRAWER -> {
+                dropZone.text = "Drag up here to add to home screen"
+                dropZone.visibility = View.VISIBLE
+            }
+            DragSrc.TRAY -> dropZone.visibility = View.GONE
+        }
+        setZoneHot(false)
+    }
+
+    private fun setZoneHot(hot: Boolean) {
+        (dropZone.background as? GradientDrawable)?.setColor(if (hot) ZONE_HOT else ZONE_IDLE)
+    }
+
+    private fun clearTargets() {
+        pageLayouts().forEach { it.clearHighlight() }
+        dockSlots.forEach { it.background = null }
+        panel.clearHover()
+    }
+
+    private fun highlightBg() = GradientDrawable().apply {
+        setColor(0x2E5EEBFF)
+        cornerRadius = dp(16).toFloat()
+        setStroke(dp(2), 0xCC5EEBFF.toInt())
+    }
+
+    private fun homeHover(d: Drag, x: Float, y: Float) {
+        clearTargets()
+        d.target = null
+        val draggedIsApp = dragType(d) == Item.APP
+        val dl = IntArray(2)
+        dock.getLocationInWindow(dl)
+
+        if (y >= dl[1]) {
+            scheduleFlip(0)
+            if (d.item?.type == Item.WIDGET) return
+            val slot = dockSlots.indexOfFirst { v ->
+                val r = viewRect(v)
+                x >= r.left && x < r.right
+            }
+            if (slot < 0) return
+            val occ = home.dock.getOrNull(slot)
+            if (occ != null && occ === d.item) return
+            val ok = occ == null || (draggedIsApp && (occ.type == Item.APP || occ.type == Item.FOLDER))
+            if (ok) {
+                dockSlots[slot].background = highlightBg()
+                d.target = DropTarget.Dock(slot)
+            }
+            return
+        }
+
+        val edge = dp(28)
+        scheduleFlip(
+            when {
+                x < edge -> -1
+                x > root.width - edge -> 1
+                else -> 0
+            }
+        )
+        if (pager.currentItem == 0) return
+        val page = pager.currentItem - 1
+        val cl = currentCellLayout() ?: return
+        if (cl.cellW == 0 || cl.cellH == 0) return
+        val loc = IntArray(2)
+        cl.getLocationInWindow(loc)
+        val gx = loc[0] + cl.originX
+        val gy = loc[1]
+        if (x < gx || y < gy) return
+        val fcx = ((x - gx) / cl.cellW).toInt()
+        val fcy = ((y - gy) / cl.cellH).toInt()
+        if (fcx >= cols || fcy >= rows) return
+
+        if (draggedIsApp) {
+            val occ = home.pages[page].firstOrNull {
+                it !== d.item && fcx >= it.x && fcx < it.x + it.w && fcy >= it.y && fcy < it.y + it.h
+            }
+            if (occ != null && (occ.type == Item.APP || occ.type == Item.FOLDER)) {
+                cl.setHighlight(occ.x, occ.y, 1, 1, CellLayout.HL_FOLDER)
+                d.target = DropTarget.Merge(occ)
+                return
+            }
+        }
+
+        val w = d.item?.w ?: 1
+        val h = d.item?.h ?: 1
+        val cx = if (w == 1) fcx else ((d.float.x - gx) / cl.cellW + 0.5f).toInt()
+        val cy = if (h == 1) fcy else ((d.float.y - gy) / cl.cellH + 0.5f).toInt()
+        val tx = cx.coerceIn(0, cols - w)
+        val ty = cy.coerceIn(0, rows - h)
+        if (fits(home.pages[page], tx, ty, w, h, d.item)) {
+            cl.setHighlight(tx, ty, w, h, CellLayout.HL_CELL)
+            d.target = DropTarget.Cell(page, tx, ty)
+        }
+    }
+
+    private fun drawerHover(d: Drag, x: Float, y: Float) {
+        clearTargets()
+        d.target = null
+        val edge = dp(28)
+        scheduleFlip(
+            when {
+                x < edge -> -1
+                x > root.width - edge -> 1
+                else -> 0
+            }
+        )
+        val r = panel.hoverAt(x, y) ?: return
+        d.target = DropTarget.Drawer(r.first, r.second)
+    }
+
+    private fun scheduleFlip(dir: Int) {
+        if (dir == flipDir) return
+        handler.removeCallbacks(flipRunnable)
+        flipDir = dir
+        if (dir != 0) handler.postDelayed(flipRunnable, 600)
+    }
+
+    private fun doFlip() {
+        val d = drag
+        val dir = flipDir
+        flipDir = 0
+        if (d == null || dir == 0) return
+        if (d.src == DragSrc.DRAWER && !d.homeMode) {
+            panel.flipPage(dir)
+            return
+        }
+        val target = pager.currentItem + dir
+        if (target < 1) return
+        if (target >= pagerCount()) {
+            if (home.pages.last().isEmpty()) return
+            home.pages.add(mutableListOf())
+            refreshPages()
+        }
+        pager.setCurrentItem(target, true)
+    }
+
+    private fun itemForDrop(d: Drag): Item? = when (d.src) {
+        DragSrc.HOME, DragSrc.DOCK -> d.item
+        else -> {
+            val key = d.key
+            if (key == null) {
+                null
+            } else if (key.startsWith(Store.FOLDER_PREFIX)) {
+                drawer.folders[key.removePrefix(Store.FOLDER_PREFIX)]?.let {
+                    Item(Item.FOLDER, title = it.title, apps = it.apps.toMutableList())
+                }
+            } else {
+                Item.app(key)
+            }
+        }
+    }
+
+    private fun removeFromSource(d: Drag) {
+        when (d.src) {
+            DragSrc.HOME -> home.pages.forEach { p -> p.removeAll { it === d.item } }
+            DragSrc.DOCK -> if (home.dock.getOrNull(d.srcIndex) === d.item) home.dock[d.srcIndex] = null
+            else -> {}
+        }
+    }
+
+    private fun dragDrop() {
+        val d = drag ?: return
+        if (!d.moved) {
+            endDrag()
+            return
+        }
+        val t = d.target
+        endDrag()
+        when (t) {
+            null -> {}
+            is DropTarget.Remove -> {
+                removeFromSource(d)
+                d.item?.let { if (it.type == Item.WIDGET) widgets.delete(it.widgetId) }
+                saveAndRefresh()
+            }
+            is DropTarget.Cell -> {
+                val it = itemForDrop(d) ?: return
+                removeFromSource(d)
+                it.x = t.cx
+                it.y = t.cy
+                home.pages.getOrNull(t.page)?.add(it)
+                saveAndRefresh()
+            }
+            is DropTarget.Merge -> {
+                val k = dragAppKey(d) ?: return
+                removeFromSource(d)
+                mergeInto(t.target, k)
+                saveAndRefresh()
+            }
+            is DropTarget.Dock -> {
+                val occ = home.dock.getOrNull(t.slot)
+                if (occ == null) {
+                    val it = itemForDrop(d) ?: return
+                    removeFromSource(d)
+                    it.w = 1
+                    it.h = 1
+                    home.dock[t.slot] = it
+                } else {
+                    val k = dragAppKey(d) ?: return
+                    if (occ.type == Item.APP && occ.key == k) return
+                    removeFromSource(d)
+                    mergeInto(occ, k)
+                }
+                saveAndRefresh()
+            }
+            is DropTarget.Drawer -> drawerDrop(d, t)
+        }
+    }
+
+    private fun drawerDrop(d: Drag, t: DropTarget.Drawer) {
+        val e = d.key ?: return
+        val list = panel.orderedKeys(drawer).toMutableList()
+        if (t.merge && !e.startsWith(Store.FOLDER_PREFIX)) {
+            val target = panel.entryAt(t.index) ?: return
+            if (target == e) return
+            if (target.startsWith(Store.FOLDER_PREFIX)) {
+                drawer.folders[target.removePrefix(Store.FOLDER_PREFIX)]?.apps?.let { if (!it.contains(e)) it.add(e) }
+                list.remove(e)
+            } else {
+                val id = System.currentTimeMillis().toString(36)
+                drawer.folders[id] = Store.DrawerFolder("Folder", mutableListOf(target, e))
+                val ti = list.indexOf(target)
+                if (ti >= 0) list[ti] = Store.FOLDER_PREFIX + id
+                list.remove(e)
+            }
+            commitOrder(list)
+            return
+        }
+        val from = list.indexOf(e)
+        if (from < 0) return
+        var to = t.index
+        list.removeAt(from)
+        if (from < to) to--
+        list.add(to.coerceIn(0, list.size), e)
+        commitOrder(list)
+    }
+
+    private fun commitOrder(list: List<String>) {
+        drawer.order.clear()
+        drawer.order.addAll(list)
+        saveDrawer()
+    }
+
+    private fun endDrag() {
+        val d = drag ?: return
+        drag = null
+        handler.removeCallbacks(flipRunnable)
+        flipDir = 0
+        root.removeView(d.float)
+        d.view.alpha = 1f
+        clearTargets()
+        dropZone.visibility = View.GONE
+        setZoneHot(false)
+    }
+
+    // ---------------------------------------------------------------- widget resize handles
+
+    private fun showResize(item: Item) {
+        dismissResize()
+        val f = ResizeFrame(item)
+        resizeFrame = f
+        root.addView(f, FrameLayout.LayoutParams(MATCH, MATCH))
+        toast("Drag the dots to resize. Tap anywhere else when you're done.")
+    }
+
+    private fun dismissResize() {
+        val f = resizeFrame ?: return
+        resizeFrame = null
+        root.removeView(f)
+    }
+
+    private inner class ResizeFrame(val item: Item) : View(this@LauncherActivity) {
+        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+            color = 0xFF5EEBFF.toInt()
+        }
+        private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        private val dotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(3).toFloat()
+            color = 0xFF5EEBFF.toInt()
+        }
+        private var active = 0
+        private val r = RectF()
+
+        private fun grid(): CellLayout? {
+            val cl = currentCellLayout() ?: return null
+            return if (cl.cellW == 0 || pageOf(item) != pager.currentItem - 1) null else cl
+        }
+
+        private fun bounds(): RectF? {
+            val cl = grid() ?: return null
+            val loc = IntArray(2)
+            cl.getLocationInWindow(loc)
+            val ox = loc[0] + cl.originX
+            return RectF(
+                (ox + item.x * cl.cellW).toFloat(), (loc[1] + item.y * cl.cellH).toFloat(),
+                (ox + (item.x + item.w) * cl.cellW).toFloat(), (loc[1] + (item.y + item.h) * cl.cellH).toFloat(),
+            )
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val b = bounds() ?: run { postInvalidateDelayed(50); return }
+            r.set(b)
+            r.inset(dp(4).toFloat(), dp(4).toFloat())
+            canvas.drawRoundRect(r, dp(16).toFloat(), dp(16).toFloat(), stroke)
+            val rad = dp(8).toFloat()
+            for ((hx, hy) in handles(r)) {
+                canvas.drawCircle(hx, hy, rad, dot)
+                canvas.drawCircle(hx, hy, rad, dotRing)
+            }
+        }
+
+        private fun handles(b: RectF) = listOf(
+            Pair(b.left, b.centerY()), Pair(b.centerX(), b.top), Pair(b.right, b.centerY()), Pair(b.centerX(), b.bottom),
+        )
+
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    val b = bounds()
+                    if (b == null) {
+                        dismissResize()
+                        return true
+                    }
+                    active = 0
+                    handles(b).forEachIndexed { i, (hx, hy) ->
+                        if (hypot(e.x - hx, e.y - hy) < dp(32)) active = i + 1
+                    }
+                    if (active == 0) dismissResize()
+                }
+                MotionEvent.ACTION_MOVE -> if (active != 0) resizeTo(e.x, e.y)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> active = 0
+            }
+            return true
+        }
+
+        private fun resizeTo(x: Float, y: Float) {
+            val cl = grid() ?: return
+            val b = bounds() ?: return
+            val page = home.pages.getOrNull(pageOf(item)) ?: return
+            val cw = cl.cellW.toFloat()
+            val ch = cl.cellH.toFloat()
+            val gx = b.left - item.x * cw
+            val gy = b.top - item.y * ch
+            var nx = item.x
+            var ny = item.y
+            var nw = item.w
+            var nh = item.h
+            when (active) {
+                1 -> {
+                    val right = item.x + item.w
+                    nx = ((x - gx) / cw).roundToInt().coerceIn(0, right - 1)
+                    nw = right - nx
+                }
+                2 -> {
+                    val bottom = item.y + item.h
+                    ny = ((y - gy) / ch).roundToInt().coerceIn(0, bottom - 1)
+                    nh = bottom - ny
+                }
+                3 -> nw = ((x - b.left) / cw).roundToInt().coerceIn(1, cols - item.x)
+                4 -> nh = ((y - b.top) / ch).roundToInt().coerceIn(1, rows - item.y)
+            }
+            if (nx == item.x && ny == item.y && nw == item.w && nh == item.h) return
+            if (!fits(page, nx, ny, nw, nh, item)) return
+            item.x = nx
+            item.y = ny
+            item.w = nw
+            item.h = nh
+            saveAndRefresh()
+            postInvalidateDelayed(32)
+        }
+    }
+
+    // ---------------------------------------------------------------- popups & menus
+
+    private fun opt(label: String, f: () -> Unit): Pair<String, () -> Unit> = label to f
+
+    private fun viewRect(v: View): Rect {
+        val loc = IntArray(2)
+        v.getLocationInWindow(loc)
+        return Rect(loc[0], loc[1], loc[0] + v.width, loc[1] + v.height)
+    }
+
+    private fun touchRect(): Rect {
+        val x = root.lastX.toInt()
+        val y = root.lastY.toInt()
+        return Rect(x, y, x + 1, y + 1)
+    }
+
+    /** A frosted card of options next to the item, like a long-press menu on the home screen. */
+    private fun showPopup(anchor: Rect, title: String?, options: List<Pair<String, () -> Unit>>) {
+        popup?.dismiss()
+        if (options.isEmpty()) return
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        var pw: PopupWindow? = null
+        if (title != null) {
+            col.addView(TextView(this).apply {
+                text = title
+                textSize = 13f
+                setTextColor(0x99FFFFFF.toInt())
+                setPadding(dp(20), dp(6), dp(20), dp(6))
+                maxLines = 1
+            })
+        }
+        options.forEach { (label, action) ->
+            col.addView(TextView(this).apply {
+                text = label
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                setPadding(dp(20), dp(12), dp(28), dp(12))
+                minWidth = dp(200)
+                isClickable = true
+                setOnClickListener {
+                    pw?.dismiss()
+                    action()
+                }
+            })
+        }
+        val scroll = ScrollView(this).apply {
+            background = rounded(0xF21A1E25.toInt(), dp(20).toFloat())
+            clipToOutline = true
+            addView(col)
+        }
+        scroll.measure(
+            View.MeasureSpec.makeMeasureSpec(root.width, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        val w = scroll.measuredWidth
+        val h = min(scroll.measuredHeight, root.height - dp(48))
+        val p = PopupWindow(scroll, w, h, false)
+        pw = p
+        p.isOutsideTouchable = true
+        p.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        p.elevation = dp(12).toFloat()
+        val x = (anchor.centerX() - w / 2).coerceIn(dp(8), max(dp(8), root.width - w - dp(8)))
+        var y = anchor.top - h - dp(8)
+        if (y < topInset + dp(8)) y = anchor.bottom + dp(8)
+        y = y.coerceIn(dp(8), max(dp(8), root.height - h - dp(8)))
+        p.showAtLocation(root, Gravity.NO_GRAVITY, x, y)
+        popup = p
+    }
+
+    /** A plain dialog list, used where a popup has nothing to sit next to. */
+    private fun menu(title: String?, options: List<Pair<String, () -> Unit>>) {
+        if (options.isEmpty()) return
+        val labels: Array<CharSequence> = options.map<Pair<String, () -> Unit>, CharSequence> { it.first }.toTypedArray()
+        val b = AlertDialog.Builder(this).setItems(labels) { _, w -> options[w].second() }
+        if (title != null) b.setTitle(title)
+        b.show()
+    }
+
+    private fun shortcutOpts(key: String): MutableList<Pair<String, () -> Unit>> =
+        repo.shortcuts(key).take(4).map { s -> opt(s.shortLabel?.toString() ?: "Shortcut") { repo.startShortcut(s) } }
+            .toMutableList()
+
+    private fun appOptions(item: Item, source: Source, index: Int): List<Pair<String, () -> Unit>> {
+        val key = item.key ?: return emptyList()
+        val opts = shortcutOpts(key)
+        if (source == Source.HOME) {
+            opts += opt("Remove from home") {
+                home.pages.forEach { p -> p.removeAll { it === item } }
+                saveAndRefresh()
+            }
+        } else {
+            opts += opt("Remove from dock") { home.dock[index] = null; saveAndRefresh() }
+        }
+        opts += opt("App info") { repo.appInfo(key) }
+        opts += opt("Uninstall") { repo.uninstallIntent(key)?.let { startActivity(it) } }
+        return opts
+    }
+
+    private fun folderOptions(item: Item, source: Source, index: Int): List<Pair<String, () -> Unit>> = listOf(
+        opt("Open") { openHomeFolder(item) },
+        opt("Rename") { renameDialog(item.title ?: "Folder") { item.title = it; saveAndRefresh() } },
+        opt("Add app…") { pickApp { k -> if (!item.apps.contains(k)) item.apps.add(k); saveAndRefresh() } },
+        opt("Remove folder") {
+            if (source == Source.DOCK) home.dock[index] = null
+            else home.pages.forEach { p -> p.removeAll { it === item } }
+            saveAndRefresh()
+        },
+    )
+
+    private fun widgetOptions(item: Item): List<Pair<String, () -> Unit>> {
+        val opts = mutableListOf(opt("Resize") { showResize(item) })
+        if (widgets.awm.getAppWidgetInfo(item.widgetId)?.configure != null) {
+            opts += opt("Widget settings") { widgets.reconfigure(item.widgetId) }
+        }
+        opts += opt("Remove") {
+            home.pages.forEach { p -> p.removeAll { it === item } }
+            widgets.delete(item.widgetId)
+            saveAndRefresh()
+        }
+        return opts
+    }
+
+    private fun feedOptions(item: Item): List<Pair<String, () -> Unit>> {
+        val i = home.feed.indexOf(item)
+        val opts = mutableListOf(
+            opt("Taller") { item.h += 40; saveAndRefresh() },
+            opt("Shorter") { item.h = max(80, item.h - 40); saveAndRefresh() },
+        )
+        if (i > 0) opts += opt("Move up") { home.feed.removeAt(i); home.feed.add(i - 1, item); saveAndRefresh() }
+        if (i in 0 until home.feed.size - 1) opts += opt("Move down") {
+            home.feed.removeAt(i); home.feed.add(i + 1, item); saveAndRefresh()
+        }
+        if (widgets.awm.getAppWidgetInfo(item.widgetId)?.configure != null) {
+            opts += opt("Widget settings") { widgets.reconfigure(item.widgetId) }
+        }
+        opts += opt("Remove") {
+            home.feed.remove(item)
+            widgets.delete(item.widgetId)
+            saveAndRefresh()
+        }
+        return opts
+    }
+
+    private fun dockEmptyOptions(i: Int): List<Pair<String, () -> Unit>> = listOf(
+        opt("Add app…") { pickApp { k -> home.dock[i] = Item.app(k); saveAndRefresh() } },
+        opt("Launcher settings") { startActivity(Intent(this, SettingsActivity::class.java)) },
+    )
+
+    private fun homeMenu(page: Int, cx: Int, cy: Int) {
+        val opts = mutableListOf(
+            opt("Add widget") { pickWidget(WidgetController.Target(false, page, cx, cy)) },
+            opt("Add app…") { pickApp { k -> placeApp(k, page, cx, cy) } },
+            opt("Add page") {
+                home.pages.add(mutableListOf())
+                saveAndRefresh()
+                pager.setCurrentItem(pagerCount() - 1, true)
+            },
+        )
+        if (home.pages.size > 1 && home.pages.getOrNull(page)?.isEmpty() == true) {
+            opts += opt("Remove this page") { home.pages.removeAt(page); saveAndRefresh() }
+        }
+        opts += opt("Hidden apps") { hiddenAppsDialog() }
+        opts += opt("New wallpaper now") {
+            BingWallpaper.runNow(this)
+            toast("Getting today's Bing image…")
+        }
+        opts += opt("Launcher settings") { startActivity(Intent(this, SettingsActivity::class.java)) }
+        showPopup(touchRect(), null, opts)
+    }
+
+    private fun drawerAppOptions(key: String, fromTray: Boolean): List<Pair<String, () -> Unit>> {
+        if (key.startsWith(Store.FOLDER_PREFIX)) {
+            val id = key.removePrefix(Store.FOLDER_PREFIX)
+            val f = drawer.folders[id] ?: return emptyList()
+            return listOf(
+                opt("Open") { openDrawerFolder(id) },
+                opt("Rename") { renameDialog(f.title) { f.title = it; saveDrawer() } },
+                opt("Ungroup") {
+                    val list = panel.orderedKeys(drawer).toMutableList()
+                    val i = list.indexOf(key)
+                    drawer.folders.remove(id)
+                    if (i >= 0) {
+                        list.removeAt(i)
+                        list.addAll(i, f.apps)
+                    }
+                    commitOrder(list)
+                },
+            )
+        }
+        val opts = shortcutOpts(key)
+        opts += opt("Add to home") { addToHome(key) }
+        opts += opt("Add to dock") {
+            val i = home.dock.indexOfFirst { it == null }
+            if (i >= 0) {
+                home.dock[i] = Item.app(key)
+                saveAndRefresh()
+            } else {
+                toast("The dock is full")
+            }
+        }
+        if (fromTray) {
+            opts += opt("Remove from tray") { drawer.tray.remove(key); saveDrawer() }
+        } else {
+            opts += opt("Add to tray") { if (!drawer.tray.contains(key)) drawer.tray.add(key); saveDrawer() }
+            opts += opt("Hide") { drawer.hidden.add(key); saveDrawer() }
+        }
+        opts += opt("App info") { repo.appInfo(key) }
+        opts += opt("Uninstall") { repo.uninstallIntent(key)?.let { startActivity(it) } }
+        return opts
+    }
+
+    // ---------------------------------------------------------------- folders
+
+    private fun openHomeFolder(item: Item) {
+        openFolderDialog(item.title ?: "Folder", item.apps, onChange = {
+            fixFolder(item)
+            saveAndRefresh()
+        }, onRename = {
+            renameDialog(item.title ?: "Folder") { item.title = it; saveAndRefresh() }
+        })
+    }
+
+    override fun openDrawerFolder(id: String) {
+        val f = drawer.folders[id] ?: return
+        openFolderDialog(f.title, f.apps, onChange = { saveDrawer() }, onRename = {
+            renameDialog(f.title) { f.title = it; saveDrawer() }
+        })
+    }
+
+    private fun openFolderDialog(title: String, apps: MutableList<String>, onChange: () -> Unit, onRename: () -> Unit) {
+        val fcols = 4
+        val keys = apps.filter { repo.apps.containsKey(it) }
+        val frows = max(1, (keys.size + fcols - 1) / fcols)
+        val cellH = iconSize + dp(32)
+        val grid = CellLayout(this, fcols, frows)
+        var dialog: AlertDialog? = null
+        keys.forEachIndexed { i, key ->
+            val iv = IconView(this, true, iconSize)
+            iv.bind(repo.icon(key), repo.label(key))
+            Badges.bind(iv, listOf(key))
+            iv.setOnClickListener { dialog?.dismiss(); repo.launch(key, it) }
+            iv.setOnLongClickListener {
+                menu(repo.label(key), listOf(
+                    opt("Remove from folder") {
+                        dialog?.dismiss()
+                        apps.remove(key)
+                        onChange()
+                    },
+                    opt("App info") { repo.appInfo(key) },
+                ))
+                true
+            }
+            grid.addCell(iv, i % fcols, i / fcols, 1, 1)
+        }
+        val frame = FrameLayout(this)
+        frame.setPadding(dp(8), dp(8), dp(8), dp(8))
+        frame.addView(grid, FrameLayout.LayoutParams(MATCH, cellH * frows))
+        val scroll = ScrollView(this)
+        scroll.addView(frame)
+        dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(scroll)
+            .setNeutralButton("Rename") { _, _ -> onRename() }
+            .setPositiveButton("Add app") { _, _ ->
+                pickApp { k -> if (!apps.contains(k)) apps.add(k); onChange() }
+            }
+            .show()
+    }
+
+    private fun renameDialog(current: String, onSave: (String) -> Unit) {
+        val input = EditText(this)
+        input.setText(current)
+        input.setSelectAllOnFocus(true)
+        val frame = FrameLayout(this)
+        frame.setPadding(dp(20), dp(8), dp(20), 0)
+        frame.addView(input)
+        AlertDialog.Builder(this)
+            .setTitle("Folder name")
+            .setView(frame)
+            .setPositiveButton("Save") { _, _ -> onSave(input.text.toString().ifBlank { "Folder" }) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     // ---------------------------------------------------------------- actions
 
     private fun addToHome(key: String) {
@@ -504,45 +1409,6 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             saveAndRefresh()
         } else {
             addToHome(key)
-        }
-    }
-
-    private fun toFolder(item: Item, other: String) {
-        val first = item.key ?: return
-        if (first == other) return
-        item.type = Item.FOLDER
-        item.key = null
-        item.apps.clear()
-        item.apps.add(first)
-        item.apps.add(other)
-        item.title = "Folder"
-        saveAndRefresh()
-        renameFolder(item)
-    }
-
-    private fun startMove(item: Item) {
-        pendingMove = item
-        panel.close()
-        toast("Tap an empty spot to move it there. Press back to cancel.")
-    }
-
-    private fun moveItemTo(item: Item, page: Int, cx: Int, cy: Int) {
-        val from = pageOf(item)
-        if (from < 0 || page !in home.pages.indices) {
-            pendingMove = null
-            return
-        }
-        val x = min(cx, cols - item.w)
-        val y = min(cy, rows - item.h)
-        if (fits(home.pages[page], x, y, item.w, item.h, item)) {
-            home.pages[from].removeAll { it === item }
-            item.x = x
-            item.y = y
-            home.pages[page].add(item)
-            pendingMove = null
-            saveAndRefresh()
-        } else {
-            toast("It doesn't fit there")
         }
     }
 
@@ -610,203 +1476,6 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
     }
 
-    // ---------------------------------------------------------------- menus
-
-    private fun opt(label: String, f: () -> Unit): Pair<String, () -> Unit> = label to f
-
-    private fun menu(title: String?, options: List<Pair<String, () -> Unit>>) {
-        if (options.isEmpty()) return
-        val labels: Array<CharSequence> = options.map<Pair<String, () -> Unit>, CharSequence> { it.first }.toTypedArray()
-        val b = AlertDialog.Builder(this).setItems(labels) { _, w -> options[w].second() }
-        if (title != null) b.setTitle(title)
-        b.show()
-    }
-
-    private fun shortcutOpts(key: String): MutableList<Pair<String, () -> Unit>> =
-        repo.shortcuts(key).take(4).map { s -> opt(s.shortLabel?.toString() ?: "Shortcut") { repo.startShortcut(s) } }
-            .toMutableList()
-
-    private fun appMenu(item: Item, source: Source, index: Int) {
-        val key = item.key ?: return
-        val opts = shortcutOpts(key)
-        if (source == Source.HOME) {
-            opts += opt("Move") { startMove(item) }
-            opts += opt("Make folder with…") { pickApp { k -> toFolder(item, k) } }
-            opts += opt("Remove from home") {
-                home.pages.forEach { p -> p.removeAll { it === item } }
-                saveAndRefresh()
-            }
-        } else {
-            opts += opt("Replace…") { pickApp { k -> item.key = k; saveAndRefresh() } }
-            opts += opt("Make folder with…") { pickApp { k -> toFolder(item, k) } }
-            opts += opt("Remove from dock") { home.dock[index] = null; saveAndRefresh() }
-        }
-        opts += opt("App info") { repo.appInfo(key) }
-        opts += opt("Uninstall") { repo.uninstallIntent(key)?.let { startActivity(it) } }
-        menu(repo.label(key), opts)
-    }
-
-    private fun folderMenu(item: Item, source: Source, index: Int) {
-        val opts = mutableListOf(
-            opt("Open") { openFolder(item) },
-            opt("Rename") { renameFolder(item) },
-            opt("Add app…") { pickApp { k -> if (!item.apps.contains(k)) item.apps.add(k); saveAndRefresh() } },
-        )
-        if (source == Source.HOME) opts += opt("Move") { startMove(item) }
-        opts += opt("Remove folder") {
-            if (source == Source.DOCK) home.dock[index] = null
-            else home.pages.forEach { p -> p.removeAll { it === item } }
-            saveAndRefresh()
-        }
-        menu(item.title ?: "Folder", opts)
-    }
-
-    private fun openFolder(item: Item) {
-        val fcols = 4
-        val keys = item.apps.filter { repo.apps.containsKey(it) }
-        val frows = max(1, (keys.size + fcols - 1) / fcols)
-        val cellH = iconSize + dp(32)
-        val grid = CellLayout(this, fcols, frows)
-        var dialog: AlertDialog? = null
-        keys.forEachIndexed { i, key ->
-            val iv = IconView(this, true, iconSize)
-            iv.bind(repo.icon(key), repo.label(key))
-            iv.setOnClickListener { dialog?.dismiss(); repo.launch(key, it) }
-            iv.setOnLongClickListener {
-                menu(repo.label(key), listOf(
-                    opt("Remove from folder") {
-                        dialog?.dismiss()
-                        item.apps.remove(key)
-                        fixFolder(item)
-                        saveAndRefresh()
-                    },
-                    opt("App info") { repo.appInfo(key) },
-                ))
-                true
-            }
-            grid.addCell(iv, i % fcols, i / fcols, 1, 1)
-        }
-        val frame = FrameLayout(this)
-        frame.setPadding(dp(8), dp(8), dp(8), dp(8))
-        frame.addView(grid, FrameLayout.LayoutParams(MATCH, cellH * frows))
-        val scroll = ScrollView(this)
-        scroll.addView(frame)
-        dialog = AlertDialog.Builder(this)
-            .setTitle(item.title ?: "Folder")
-            .setView(scroll)
-            .setNeutralButton("Rename") { _, _ -> renameFolder(item) }
-            .setPositiveButton("Add app") { _, _ ->
-                pickApp { k -> if (!item.apps.contains(k)) item.apps.add(k); saveAndRefresh() }
-            }
-            .show()
-    }
-
-    private fun renameFolder(item: Item) {
-        val input = EditText(this)
-        input.setText(item.title ?: "Folder")
-        input.setSelectAllOnFocus(true)
-        val frame = FrameLayout(this)
-        frame.setPadding(dp(20), dp(8), dp(20), 0)
-        frame.addView(input)
-        AlertDialog.Builder(this)
-            .setTitle("Folder name")
-            .setView(frame)
-            .setPositiveButton("Save") { _, _ ->
-                item.title = input.text.toString().ifBlank { "Folder" }
-                saveAndRefresh()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun dockEmptyMenu(i: Int) {
-        menu(null, listOf(
-            opt("Add app…") { pickApp { k -> home.dock[i] = Item.app(k); saveAndRefresh() } },
-            opt("Launcher settings") { startActivity(Intent(this, SettingsActivity::class.java)) },
-        ))
-    }
-
-    private fun widgetMenu(item: Item) {
-        val opts = mutableListOf(
-            opt("Resize") { resizeMenu(item) },
-            opt("Move") { startMove(item) },
-        )
-        if (widgets.awm.getAppWidgetInfo(item.widgetId)?.configure != null) {
-            opts += opt("Widget settings") { widgets.reconfigure(item.widgetId) }
-        }
-        opts += opt("Remove") {
-            home.pages.forEach { p -> p.removeAll { it === item } }
-            widgets.delete(item.widgetId)
-            saveAndRefresh()
-        }
-        menu("Widget", opts)
-    }
-
-    private fun resizeMenu(item: Item) {
-        val p = pageOf(item)
-        if (p < 0) return
-        fun tryResize(w: Int, h: Int) {
-            if (w >= 1 && h >= 1 && fits(home.pages[p], item.x, item.y, w, h, item)) {
-                item.w = w
-                item.h = h
-                saveAndRefresh()
-            } else {
-                toast("No room for that size")
-            }
-            resizeMenu(item)
-        }
-        menu("Size: ${item.w} × ${item.h}", listOf(
-            opt("Wider") { tryResize(item.w + 1, item.h) },
-            opt("Narrower") { tryResize(item.w - 1, item.h) },
-            opt("Taller") { tryResize(item.w, item.h + 1) },
-            opt("Shorter") { tryResize(item.w, item.h - 1) },
-            opt("Done") { },
-        ))
-    }
-
-    private fun feedMenu(item: Item) {
-        val i = home.feed.indexOf(item)
-        val opts = mutableListOf(
-            opt("Taller") { item.h += 40; saveAndRefresh() },
-            opt("Shorter") { item.h = max(80, item.h - 40); saveAndRefresh() },
-        )
-        if (i > 0) opts += opt("Move up") { home.feed.removeAt(i); home.feed.add(i - 1, item); saveAndRefresh() }
-        if (i in 0 until home.feed.size - 1) opts += opt("Move down") {
-            home.feed.removeAt(i); home.feed.add(i + 1, item); saveAndRefresh()
-        }
-        if (widgets.awm.getAppWidgetInfo(item.widgetId)?.configure != null) {
-            opts += opt("Widget settings") { widgets.reconfigure(item.widgetId) }
-        }
-        opts += opt("Remove") {
-            home.feed.remove(item)
-            widgets.delete(item.widgetId)
-            saveAndRefresh()
-        }
-        menu("Widget", opts)
-    }
-
-    private fun homeMenu(page: Int, cx: Int, cy: Int) {
-        val opts = mutableListOf(
-            opt("Add widget") { pickWidget(WidgetController.Target(false, page, cx, cy)) },
-            opt("Add app…") { pickApp { k -> placeApp(k, page, cx, cy) } },
-            opt("Add page") {
-                home.pages.add(mutableListOf())
-                saveAndRefresh()
-                pager.setCurrentItem(pagerCount() - 1, true)
-            },
-        )
-        if (home.pages.size > 1 && home.pages.getOrNull(page)?.isEmpty() == true) {
-            opts += opt("Remove this page") { home.pages.removeAt(page); saveAndRefresh() }
-        }
-        opts += opt("Hidden apps") { hiddenAppsDialog() }
-        opts += opt("New wallpaper now") {
-            BingWallpaper.runNow(this)
-            toast("Getting today's Bing image…")
-        }
-        opts += opt("Launcher settings") { startActivity(Intent(this, SettingsActivity::class.java)) }
-        menu(null, opts)
-    }
-
     private fun hiddenAppsDialog() {
         val keys = repo.sortedKeys()
         val labels: Array<CharSequence> = keys.map<String, CharSequence> { repo.label(it) }.toTypedArray()
@@ -848,43 +1517,6 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             .show()
     }
 
-    private fun drawerAppMenu(key: String, fromTray: Boolean) {
-        val opts = shortcutOpts(key)
-        opts += opt("Add to home") { addToHome(key) }
-        opts += opt("Add to dock") {
-            val i = home.dock.indexOfFirst { it == null }
-            if (i >= 0) {
-                home.dock[i] = Item.app(key)
-                saveAndRefresh()
-            } else {
-                toast("The dock is full")
-            }
-        }
-        if (fromTray) {
-            opts += opt("Remove from tray") { drawer.tray.remove(key); saveDrawer() }
-        } else {
-            opts += opt("Add to tray") { if (!drawer.tray.contains(key)) drawer.tray.add(key); saveDrawer() }
-            opts += opt("Move earlier") { moveInDrawer(key, -1) }
-            opts += opt("Move later") { moveInDrawer(key, 1) }
-            opts += opt("Hide") { drawer.hidden.add(key); saveDrawer() }
-        }
-        opts += opt("App info") { repo.appInfo(key) }
-        opts += opt("Uninstall") { repo.uninstallIntent(key)?.let { startActivity(it) } }
-        menu(repo.label(key), opts)
-    }
-
-    private fun moveInDrawer(key: String, dir: Int) {
-        val list = panel.orderedKeys(drawer).toMutableList()
-        val i = list.indexOf(key)
-        val j = i + dir
-        if (i < 0 || j !in list.indices) return
-        list[i] = list[j]
-        list[j] = key
-        drawer.order.clear()
-        drawer.order.addAll(list)
-        saveDrawer()
-    }
-
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
     private fun loadBackground() {
@@ -908,7 +1540,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     // ---------------------------------------------------------------- GestureFrame.Callback
 
-    override fun canIntercept() = !panel.isOpen() && pager.currentItem != 0
+    override fun canIntercept() = !panel.isOpen() && pager.currentItem != 0 && resizeFrame == null && drag == null
 
     override fun onOutsideTap(y: Float): Boolean {
         if (panel.isOpen() && y < panel.translationY) {
@@ -936,11 +1568,26 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         dots.alpha = homeAlpha
     }
 
-    override fun onAppLongPress(key: String, v: View, fromTray: Boolean) = drawerAppMenu(key, fromTray)
+    override fun onAppLongPress(key: String, v: View, fromTray: Boolean) {
+        startDrag(v, if (fromTray) DragSrc.TRAY else DragSrc.DRAWER, null, key, -1)
+        val title = if (key.startsWith(Store.FOLDER_PREFIX)) {
+            drawer.folders[key.removePrefix(Store.FOLDER_PREFIX)]?.title
+        } else {
+            repo.label(key)
+        }
+        showPopup(viewRect(v), title, drawerAppOptions(key, fromTray))
+    }
 
     override fun onTrayEmptyLongPress() {
         pickApp { k -> if (!drawer.tray.contains(k)) drawer.tray.add(k); saveDrawer() }
     }
 
     override fun launch(key: String, v: View) = repo.launch(key, v)
+
+    override fun bindBadge(v: IconView, keys: List<String>) = Badges.bind(v, keys)
+
+    companion object {
+        private const val ZONE_IDLE = 0xE61A1E25.toInt()
+        private const val ZONE_HOT = 0xF2E5484D.toInt()
+    }
 }

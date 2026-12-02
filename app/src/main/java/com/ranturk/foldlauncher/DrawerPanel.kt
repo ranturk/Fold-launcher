@@ -50,6 +50,8 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
         fun onAppLongPress(key: String, v: View, fromTray: Boolean)
         fun onTrayEmptyLongPress()
         fun launch(key: String, v: View)
+        fun openDrawerFolder(id: String)
+        fun bindBadge(v: IconView, keys: List<String>)
     }
 
     private val repo get() = LauncherApp.instance.apps
@@ -77,6 +79,7 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
 
     private var keys: List<String> = emptyList()
     private var found: List<String> = emptyList()
+    private var data = Store.DrawerData(mutableListOf(), mutableSetOf(), mutableListOf())
 
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
     private var downX = 0f
@@ -271,16 +274,30 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
 
     // ---- Content ----
 
+    /** Top-level drawer entries in order: app keys and "folder:<id>" tokens. */
     fun orderedKeys(d: Store.DrawerData): List<String> {
         val apps = repo.apps
+        val inFolders = d.folders.values.flatMap { it.apps }.toHashSet()
         val seen = HashSet<String>()
         val out = ArrayList<String>()
-        for (k in d.order) if (apps.containsKey(k) && !d.hidden.contains(k) && seen.add(k)) out.add(k)
-        for (k in repo.sortedKeys()) if (!d.hidden.contains(k) && seen.add(k)) out.add(k)
+        fun visibleApp(k: String) = apps.containsKey(k) && !d.hidden.contains(k) && !inFolders.contains(k)
+        for (k in d.order) {
+            if (k.startsWith(Store.FOLDER_PREFIX)) {
+                if (d.folders.containsKey(k.removePrefix(Store.FOLDER_PREFIX)) && seen.add(k)) out.add(k)
+            } else if (visibleApp(k) && seen.add(k)) {
+                out.add(k)
+            }
+        }
+        for (id in d.folders.keys) {
+            val t = Store.FOLDER_PREFIX + id
+            if (seen.add(t)) out.add(t)
+        }
+        for (k in repo.sortedKeys()) if (visibleApp(k) && seen.add(k)) out.add(k)
         return out
     }
 
     fun refresh(d: Store.DrawerData) {
+        data = d
         keys = orderedKeys(d)
         val trayKeys = d.tray.filter { repo.apps.containsKey(it) }.take(trayCols * TRAY_ROWS)
         tray.removeAllViews()
@@ -298,9 +315,19 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
     private fun perPage() = max(1, cols * rows)
     private fun pageCount() = max(1, (keys.size + perPage() - 1) / perPage())
 
-    private fun icon(k: String, inTray: Boolean) = IconView(context, true, iconSize).apply {
-        bind(repo.icon(k), repo.label(k))
-        setOnClickListener { host.launch(k, it) }
+    private fun icon(k: String, inTray: Boolean): IconView = IconView(context, true, iconSize).apply {
+        if (k.startsWith(Store.FOLDER_PREFIX)) {
+            val id = k.removePrefix(Store.FOLDER_PREFIX)
+            val f = data.folders[id]
+            val apps = f?.apps ?: emptyList()
+            bind(FolderIconDrawable(apps.take(4).mapNotNull { repo.icon(it) }), f?.title ?: "Folder")
+            setOnClickListener { host.openDrawerFolder(id) }
+            host.bindBadge(this, apps)
+        } else {
+            bind(repo.icon(k), repo.label(k))
+            setOnClickListener { host.launch(k, it) }
+            host.bindBadge(this, listOf(k))
+        }
         setOnLongClickListener { host.onAppLongPress(k, it, inTray); true }
     }
 
@@ -312,7 +339,7 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
             pager.visibility = VISIBLE
             return
         }
-        found = keys.filter { repo.label(it).lowercase().contains(t) }
+        found = repo.sortedKeys().filter { !data.hidden.contains(it) && repo.label(it).lowercase().contains(t) }
         results.adapter?.notifyDataSetChanged()
         results.visibility = VISIBLE
         pager.visibility = INVISIBLE
@@ -345,6 +372,58 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
             holder.frame.removeAllViews()
             holder.frame.addView(icon(found[position], false), FrameLayout.LayoutParams(MATCH, MATCH))
         }
+    }
+
+    // ---- Drag and drop inside the drawer ----
+
+    fun isFull() = isOpen() && translationY < 1f
+
+    private fun currentPageLayout(): CellLayout? {
+        val rv = pager.getChildAt(0) as? RecyclerView ?: return null
+        val holder = rv.findViewHolderForAdapterPosition(pager.currentItem) as? FrameHolder ?: return null
+        return holder.frame.getChildAt(0) as? CellLayout
+    }
+
+    /** Where a dragged app would land. Returns (index in the drawer, merge into the app there?). */
+    fun hoverAt(x: Float, y: Float): Pair<Int, Boolean>? {
+        val cl = currentPageLayout() ?: return null
+        val loc = IntArray(2)
+        cl.getLocationInWindow(loc)
+        val cw = cl.cellW
+        val ch = cl.cellH
+        if (cw == 0 || ch == 0) return null
+        val lx = x - loc[0] - cl.originX
+        val ly = y - loc[1]
+        if (lx < 0 || ly < 0 || lx >= cw * cols || ly >= ch * rows) {
+            cl.clearHighlight()
+            return null
+        }
+        val cx = (lx / cw).toInt()
+        val cy = (ly / ch).toInt()
+        val idx = pager.currentItem * perPage() + cy * cols + cx
+        val fx = (lx - cx * cw) / cw
+        val fy = (ly - cy * ch) / ch
+        val merge = idx < keys.size && fx in 0.22f..0.78f && fy in 0.1f..0.7f
+        cl.setHighlight(cx, cy, 1, 1, if (merge) CellLayout.HL_FOLDER else CellLayout.HL_INSERT)
+        return Pair(min(idx, keys.size), merge)
+    }
+
+    fun clearHover() {
+        currentPageLayout()?.clearHighlight()
+    }
+
+    fun flipPage(dir: Int) {
+        val target = (pager.currentItem + dir).coerceIn(0, pageCount() - 1)
+        if (target != pager.currentItem) pager.setCurrentItem(target, true)
+    }
+
+    fun entryAt(i: Int): String? = keys.getOrNull(i)
+
+    /** Top of the drawer's app grid, in window coordinates (above it is the "send to home" zone). */
+    fun gridTop(): Int {
+        val loc = IntArray(2)
+        pager.getLocationInWindow(loc)
+        return loc[1]
     }
 
     // ---- Position & animation ----

@@ -5,6 +5,8 @@ import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import android.content.ComponentName
+import androidx.preference.ListPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 
@@ -29,6 +31,23 @@ class SettingsFragment : PreferenceFragmentCompat() {
             Toast.makeText(requireContext(), "Getting today's Bing image…", Toast.LENGTH_SHORT).show()
         }
         click("check_update") { UpdateChecker.check(requireActivity(), true) }
+        click("badge_access") {
+            val cn = ComponentName(requireContext(), BadgeService::class.java)
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                        .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, cn.flattenToString())
+                )
+            } catch (e: Exception) {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
+        }
+        findPreference<ListPreference>("icon_pack")?.let { lp ->
+            val packs = IconPack.installed(requireContext())
+            lp.entries = (listOf<CharSequence>("System icons") + packs.map { it.second }).toTypedArray()
+            lp.entryValues = (listOf<CharSequence>("") + packs.map { it.first }).toTypedArray()
+            if (packs.isEmpty()) lp.summary = "No icon packs installed. Get one from the Play Store."
+        }
         findPreference<Preference>("version")?.summary = "Build ${BuildConfig.VERSION_CODE}"
         findPreference<Preference>("bing_enabled")?.setOnPreferenceChangeListener { _, _ ->
             view?.post { BingWallpaper.schedule(requireContext()) }

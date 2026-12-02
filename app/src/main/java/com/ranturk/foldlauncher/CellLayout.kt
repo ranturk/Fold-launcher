@@ -1,12 +1,17 @@
 package com.ranturk.foldlauncher
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import kotlin.math.min
 
-/** A grid that places children by cell position and size. */
+/** A grid that places children by cell position and size, and can show a drop highlight. */
 class CellLayout(ctx: Context, var cols: Int, var rows: Int) : ViewGroup(ctx) {
 
     class LP(var cx: Int, var cy: Int, var sw: Int, var sh: Int) : ViewGroup.LayoutParams(0, 0)
@@ -21,6 +26,20 @@ class CellLayout(ctx: Context, var cols: Int, var rows: Int) : ViewGroup(ctx) {
     private var cw = 0
     private var ch = 0
 
+    val cellW get() = cw
+    val cellH get() = ch
+    val originX get() = (width - cw * cols) / 2
+
+    private var hl: Rect? = null
+    private var hlMode = HL_CELL
+    private val hlStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = ctx.dp(2).toFloat()
+        color = 0xCC5EEBFF.toInt()
+    }
+    private val hlFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x2E5EEBFF }
+    private val tmp = RectF()
+
     private val detector = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean = true
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
@@ -34,7 +53,53 @@ class CellLayout(ctx: Context, var cols: Int, var rows: Int) : ViewGroup(ctx) {
         }
     })
 
+    init {
+        setWillNotDraw(false)
+    }
+
     fun addCell(v: View, cx: Int, cy: Int, sw: Int, sh: Int) = addView(v, LP(cx, cy, sw, sh))
+
+    fun setHighlight(cx: Int, cy: Int, w: Int, h: Int, mode: Int) {
+        val r = Rect(cx, cy, cx + w, cy + h)
+        if (r == hl && mode == hlMode) return
+        hl = r
+        hlMode = mode
+        invalidate()
+    }
+
+    fun clearHighlight() {
+        if (hl != null) {
+            hl = null
+            invalidate()
+        }
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        val r = hl ?: return
+        val ox = originX.toFloat()
+        val pad = dp(4).toFloat()
+        val l = ox + r.left * cw
+        val t = (r.top * ch).toFloat()
+        val rr = ox + r.right * cw
+        val b = (r.bottom * ch).toFloat()
+        when (hlMode) {
+            HL_FOLDER -> {
+                val rad = min(cw, ch) * 0.42f
+                canvas.drawCircle((l + rr) / 2f, t + ch * 0.4f, rad, hlFill)
+                canvas.drawCircle((l + rr) / 2f, t + ch * 0.4f, rad, hlStroke)
+            }
+            HL_INSERT -> {
+                tmp.set(l - dp(2), t + pad * 2, l + dp(2), b - pad * 2)
+                canvas.drawRoundRect(tmp, dp(2).toFloat(), dp(2).toFloat(), hlStroke)
+            }
+            else -> {
+                tmp.set(l + pad, t + pad, rr - pad, b - pad)
+                canvas.drawRoundRect(tmp, dp(16).toFloat(), dp(16).toFloat(), hlFill)
+                canvas.drawRoundRect(tmp, dp(16).toFloat(), dp(16).toFloat(), hlStroke)
+            }
+        }
+    }
 
     override fun checkLayoutParams(p: ViewGroup.LayoutParams?): Boolean = p is LP
     override fun generateDefaultLayoutParams(): ViewGroup.LayoutParams = LP(0, 0, 1, 1)
@@ -56,7 +121,7 @@ class CellLayout(ctx: Context, var cols: Int, var rows: Int) : ViewGroup(ctx) {
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        val ox = (width - cw * cols) / 2
+        val ox = originX
         for (i in 0 until childCount) {
             val c = getChildAt(i)
             val lp = c.layoutParams as LP
@@ -72,6 +137,12 @@ class CellLayout(ctx: Context, var cols: Int, var rows: Int) : ViewGroup(ctx) {
         return true
     }
 
-    private fun cellX(x: Float) = if (cw > 0) (x / cw).toInt().coerceIn(0, cols - 1) else 0
+    private fun cellX(x: Float) = if (cw > 0) ((x - originX) / cw).toInt().coerceIn(0, cols - 1) else 0
     private fun cellY(y: Float) = if (ch > 0) (y / ch).toInt().coerceIn(0, rows - 1) else 0
+
+    companion object {
+        const val HL_CELL = 0
+        const val HL_FOLDER = 1
+        const val HL_INSERT = 2
+    }
 }
