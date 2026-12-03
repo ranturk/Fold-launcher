@@ -29,6 +29,13 @@
             app:key="orb_action"
             app:title="Tapping the orb opens"
             app:useSimpleSummaryProvider="true" />
+        <ListPreference
+            app:defaultValue="core"
+            app:entries="@array/orb_styles"
+            app:entryValues="@array/orb_style_values"
+            app:key="orb_style"
+            app:title="Orb look"
+            app:useSimpleSummaryProvider="true" />
         <EditTextPreference
             app:dialogMessage="Paste the link to the Claude chat or project you want the orb to open. On claude.ai in your browser, open the chat or project and copy the address, like https://claude.ai/project/…"
             app:key="claude_link"

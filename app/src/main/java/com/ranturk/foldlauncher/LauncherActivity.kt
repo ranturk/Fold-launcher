@@ -146,7 +146,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private var navBottom = 0
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private var orb: OrbView? = null
+    private var orb: View? = null
     private var jarvis: JarvisPanel? = null
     private val history = ArrayList<Pair<Boolean, String>>()
     private var imeBottom = 0
@@ -203,11 +203,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             return
         }
         applyStatusBar()
+        (orb as? JarvisOrbView)?.onResume()
         UpdateChecker.maybeCheck(this)
     }
 
     override fun onPause() {
         super.onPause()
+        (orb as? JarvisOrbView)?.onPause()
         cancelTransient()
     }
 
@@ -279,7 +281,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 repo.clearIcons()
                 needsRecreate = true
             }
-            key == "dock_count" || key == "hide_status_bar" || key.startsWith("grid_") ||
+            key == "dock_count" || key == "hide_status_bar" || key == "orb_style" || key.startsWith("grid_") ||
                 key.startsWith("drawer_cols") || key.startsWith("drawer_rows") -> needsRecreate = true
         }
     }
@@ -405,14 +407,21 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
     }
 
-    private fun pagerCount() = home.pages.size + 1
+    /** Pager positions: 0 = left widget page, 1..pages = home pages, last = right widget page. */
+    private fun pagerCount() = home.pages.size + 2
+    private fun lastPagePos() = home.pages.size
+    private fun isHomePage(pos: Int) = pos in 1..home.pages.size
 
     private inner class HomeAdapter : RecyclerView.Adapter<FrameHolder>() {
         override fun getItemCount() = pagerCount()
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = FrameHolder.create(parent.context)
         override fun onBindViewHolder(holder: FrameHolder, position: Int) {
             holder.frame.removeAllViews()
-            val v = if (position == 0) buildFeed() else buildPage(position - 1)
+            val v = when {
+                position == 0 -> buildFeed(false)
+                position > home.pages.size -> buildFeed(true)
+                else -> buildPage(position - 1)
+            }
             holder.frame.addView(v, FrameLayout.LayoutParams(MATCH, MATCH))
         }
     }
@@ -486,9 +495,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         return v
     }
 
-    private fun folderIcon(apps: List<String>) = FolderIconDrawable(apps.take(4).mapNotNull { repo.icon(it) })
+    private fun folderIcon(apps: List<String>) =
+        FolderIconDrawable(apps.take(4).mapNotNull { repo.icon(it) }, FolderStyle.tileColor(this))
 
-    private fun buildFeed(): View {
+    private fun buildFeed(right: Boolean): View {
+        val feed = if (right) home.feed2 else home.feed
         val scroll = ScrollView(this)
         scroll.isFillViewport = true
         scroll.isVerticalScrollBarEnabled = false
@@ -502,10 +513,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             setShadowLayer(6f, 0f, 1f, 0x99000000.toInt())
             setPadding(dp(4), 0, 0, dp(12))
         })
-        for (item in home.feed) {
+        for (item in feed) {
             val v = widgets.viewFor(item.widgetId) ?: continue
             (v.parent as? ViewGroup)?.removeView(v)
-            v.setOnLongClickListener { showPopup(viewRect(it), null, feedOptions(item)); true }
+            v.setOnLongClickListener { showPopup(viewRect(it), null, feedOptions(item, feed)); true }
             val card = FrameLayout(this)
             card.background = rounded(0x33000000, dp(20).toFloat())
             card.clipToOutline = true
@@ -519,7 +530,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             textSize = 16f
             background = rounded(0x33FFFFFF, dp(24).toFloat())
             setPadding(0, dp(14), 0, dp(14))
-            setOnClickListener { pickWidget(WidgetController.Target(feed = true)) }
+            setOnClickListener { pickWidget(WidgetController.Target(feed = true, right = right)) }
         }, LinearLayout.LayoutParams(MATCH, WRAP))
         scroll.addView(col, FrameLayout.LayoutParams(MATCH, WRAP))
         return scroll
@@ -531,11 +542,17 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val mid = dockCount / 2
         for (i in 0 until dockCount) {
             if (i == mid) {
-                val o = OrbView(this)
-                o.setOnClickListener { orbAction(primary = true) }
-                o.setOnLongClickListener { orbAction(primary = false); true }
+                val o: View = if (Prefs.sp(this).getString("orb_style", "core") == "simple") {
+                    OrbView(this).apply {
+                        setOnClickListener { orbAction(primary = true) }
+                        setOnLongClickListener { orbAction(primary = false); true }
+                    }
+                } else {
+                    JarvisOrbView(this, onTap = { orbAction(primary = true) }, onLongPress = { orbAction(primary = false) })
+                }
                 orb = o
-                dock.addView(o, LinearLayout.LayoutParams(0, MATCH, 1.5f))
+                // A little taller than the dock so the globe sits larger than the app icons.
+                dock.addView(o, LinearLayout.LayoutParams(0, dockH + dp(18), 1.6f).apply { gravity = Gravity.CENTER_VERTICAL })
             }
             val item = home.dock.getOrNull(i)
             val v = item?.let { viewForItem(it, Source.DOCK, i) } ?: View(this).apply {
@@ -909,7 +926,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         if (y >= dl[1]) {
             // Over the dock. Hold here a moment and the tray opens so you can drop into it.
             scheduleFlip(0)
-            if (d.item?.type != Item.WIDGET) scheduleTrayOpen()
+            val o = orb?.let { viewRect(it) }
+            if (d.item?.type != Item.WIDGET && o != null && x >= o.left && x < o.right) {
+                // Hold over the Jarvis orb to open the tray and drop into it.
+                scheduleTrayOpen()
+                return
+            }
+            cancelTrayOpen()
             dockSlotHover(d, x)
             return
         }
@@ -923,7 +946,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 else -> 0
             }
         )
-        if (pager.currentItem == 0) return
+        if (!isHomePage(pager.currentItem)) return
         val page = pager.currentItem - 1
         val cl = currentCellLayout() ?: return
         if (cl.cellW == 0 || cl.cellH == 0) return
@@ -992,7 +1015,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
         val target = pager.currentItem + dir
         if (target < 1) return
-        if (target >= pagerCount()) {
+        if (target > home.pages.size) {
             if (home.pages.last().isEmpty()) return
             home.pages.add(mutableListOf())
             refreshPages()
@@ -1440,21 +1463,21 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         return opts
     }
 
-    private fun feedOptions(item: Item): List<Pair<String, () -> Unit>> {
-        val i = home.feed.indexOf(item)
+    private fun feedOptions(item: Item, feed: MutableList<Item>): List<Pair<String, () -> Unit>> {
+        val i = feed.indexOf(item)
         val opts = mutableListOf(
             opt("Taller") { item.h += 40; saveAndRefresh() },
             opt("Shorter") { item.h = max(80, item.h - 40); saveAndRefresh() },
         )
-        if (i > 0) opts += opt("Move up") { home.feed.removeAt(i); home.feed.add(i - 1, item); saveAndRefresh() }
-        if (i in 0 until home.feed.size - 1) opts += opt("Move down") {
-            home.feed.removeAt(i); home.feed.add(i + 1, item); saveAndRefresh()
+        if (i > 0) opts += opt("Move up") { feed.removeAt(i); feed.add(i - 1, item); saveAndRefresh() }
+        if (i in 0 until feed.size - 1) opts += opt("Move down") {
+            feed.removeAt(i); feed.add(i + 1, item); saveAndRefresh()
         }
         if (widgets.awm.getAppWidgetInfo(item.widgetId)?.configure != null) {
             opts += opt("Widget settings") { widgets.reconfigure(item.widgetId) }
         }
         opts += opt("Remove") {
-            home.feed.remove(item)
+            feed.remove(item)
             widgets.delete(item.widgetId)
             saveAndRefresh()
         }
@@ -1473,7 +1496,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             opt("Add page") {
                 home.pages.add(mutableListOf())
                 saveAndRefresh()
-                pager.setCurrentItem(pagerCount() - 1, true)
+                pager.setCurrentItem(lastPagePos(), true)
             },
         )
         if (home.pages.size > 1 && home.pages.getOrNull(page)?.isEmpty() == true) {
@@ -1613,24 +1636,42 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             isClickable = true
             setOnClickListener { closeFolderOverlay() }
         }
+        val cardBg = rounded(FolderStyle.cardColor(this), dp(28).toFloat())
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(0xF21A1E25.toInt(), dp(28).toFloat())
+            background = cardBg
             elevation = dp(16).toFloat()
-            setPadding(dp(12), dp(18), dp(12), dp(16))
+            setPadding(dp(12), dp(14), dp(12), dp(16))
             isClickable = true
         }
-        card.addView(TextView(this).apply {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(40), 0, 0, dp(10))
+        }
+        header.addView(TextView(this).apply {
             text = title
             textSize = 20f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(12))
             setOnClickListener {
                 closeFolderOverlay()
                 onRename()
             }
-        }, LinearLayout.LayoutParams(MATCH, WRAP))
+        }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        val stylePanel = folderStylePanel(cardBg)
+        stylePanel.visibility = View.GONE
+        header.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_palette)
+            imageTintList = android.content.res.ColorStateList.valueOf(0xB3FFFFFF.toInt())
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            contentDescription = "Folder color"
+            setOnClickListener {
+                stylePanel.visibility = if (stylePanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            }
+        }, LinearLayout.LayoutParams(dp(40), dp(40)))
+        card.addView(header, LinearLayout.LayoutParams(MATCH, WRAP))
+        card.addView(stylePanel, LinearLayout.LayoutParams(MATCH, WRAP))
 
         val grid = CellLayout(this, fcols, frows)
         keys.forEachIndexed { i, key ->
@@ -1693,6 +1734,69 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val f = folderOverlay ?: return
         folderOverlay = null
         root.removeView(f)
+        if (folderStyleChanged) {
+            folderStyleChanged = false
+            refreshPages()
+            buildDock()
+            panel.refresh(drawer)
+        }
+    }
+
+    private var folderStyleChanged = false
+
+    /** Colour swatches and a transparency slider for folders; changes show live on the open folder. */
+    private fun folderStylePanel(cardBg: GradientDrawable): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), 0, dp(8), dp(12))
+        }
+        val swatches = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        val views = ArrayList<View>()
+        fun mark() {
+            val cur = FolderStyle.rgb(this)
+            FolderStyle.COLORS.forEachIndexed { i, (_, rgb) ->
+                (views[i].background as GradientDrawable).setStroke(dp(if (rgb == cur) 3 else 1), if (rgb == cur) Color.WHITE else 0x40FFFFFF)
+            }
+        }
+        FolderStyle.COLORS.forEach { (name, rgb) ->
+            val v = View(this).apply {
+                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFF000000.toInt() or rgb) }
+                contentDescription = name
+                setOnClickListener {
+                    Prefs.sp(this@LauncherActivity).edit().putInt("folder_color", rgb).apply()
+                    cardBg.setColor(FolderStyle.cardColor(this@LauncherActivity))
+                    folderStyleChanged = true
+                    mark()
+                }
+            }
+            views.add(v)
+            swatches.addView(v, LinearLayout.LayoutParams(dp(30), dp(30)).apply { setMargins(dp(4), 0, dp(4), 0) })
+        }
+        mark()
+        col.addView(swatches)
+        col.addView(TextView(this).apply {
+            text = "Transparency"
+            textSize = 13f
+            setTextColor(0xB3FFFFFF.toInt())
+            setPadding(dp(4), dp(14), 0, 0)
+        })
+        col.addView(android.widget.SeekBar(this).apply {
+            max = 80
+            progress = 100 - FolderStyle.opacity(this@LauncherActivity)
+            progressTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            thumbTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    Prefs.sp(this@LauncherActivity).edit().putInt("folder_opacity", 100 - p).apply()
+                    cardBg.setColor(FolderStyle.cardColor(this@LauncherActivity))
+                    folderStyleChanged = true
+                }
+                override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {}
+            })
+        })
+        return col
     }
 
     // ---------------------------------------------------------------- media player
@@ -1745,7 +1849,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         home.pages.add(mutableListOf(Item.app(key)))
         saveAndRefresh()
         panel.close()
-        pager.setCurrentItem(pagerCount() - 1, true)
+        pager.setCurrentItem(lastPagePos(), true)
     }
 
     private fun placeApp(key: String, page: Int, cx: Int, cy: Int) {
@@ -1768,9 +1872,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val info = widgets.awm.getAppWidgetInfo(id) ?: return
         if (t.feed) {
             val hdp = max(120, (info.minHeight / resources.displayMetrics.density).toInt() + 24)
-            home.feed.add(Item(Item.WIDGET, widgetId = id, h = hdp))
+            (if (t.right) home.feed2 else home.feed).add(Item(Item.WIDGET, widgetId = id, h = hdp))
             saveAndRefresh()
-            pager.setCurrentItem(0, true)
+            pager.setCurrentItem(if (t.right) pagerCount() - 1 else 0, true)
             return
         }
         val (w, h) = spanFor(info)
@@ -1888,6 +1992,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     // ---------------------------------------------------------------- Jarvis
 
+    private fun setOrbThinking(on: Boolean) {
+        when (val o = orb) {
+            is JarvisOrbView -> o.setThinking(on)
+            is OrbView -> o.thinking = on
+        }
+    }
+
     /** Tap does the chosen orb action; long-press does the other one. */
     private fun orbAction(primary: Boolean) {
         val prefClaude = Prefs.sp(this).getString("orb_action", "jarvis") == "claude"
@@ -1957,7 +2068,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         jarvis = null
         p.hideKeyboard()
         root.removeView(p)
-        orb?.thinking = false
+        setOrbThinking(false)
     }
 
     private fun layoutJarvis() {
@@ -1979,7 +2090,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         history.add(true to text)
         p.addMessage(text, true)
         p.setThinking(true)
-        orb?.thinking = true
+        setOrbThinking(true)
         val app = applicationContext
         scope.launch {
             val reply = try {
@@ -1988,7 +2099,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 "Something went wrong on my end. Please try again."
             }
             history.add(false to reply)
-            orb?.thinking = false
+            setOrbThinking(false)
             jarvis?.setThinking(false)
             jarvis?.addMessage(reply, false)
         }
@@ -1997,7 +2108,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     // ---------------------------------------------------------------- GestureFrame.Callback
 
     override fun canIntercept() =
-        !panel.isOpen() && pager.currentItem != 0 && resizeFrame == null && drag == null && jarvis == null &&
+        !panel.isOpen() && isHomePage(pager.currentItem) && resizeFrame == null && drag == null && jarvis == null &&
             folderOverlay == null && mediaSheet == null
 
     override fun onOutsideTap(y: Float): Boolean {
@@ -2020,6 +2131,16 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     }
 
     override fun onSwipeDown() = expandNotifications()
+
+    private val hideBarsRunnable = Runnable { applyStatusBar() }
+
+    override fun onQuickTap(x: Float, y: Float) {
+        if (y > max(topInset, dp(24)) + dp(10)) return
+        if (!Prefs.bool(this, "hide_status_bar", true)) return
+        window.insetsController?.show(WindowInsets.Type.statusBars())
+        handler.removeCallbacks(hideBarsRunnable)
+        handler.postDelayed(hideBarsRunnable, 4000)
+    }
     override fun onDragStart() = panel.startDrag()
     override fun onDrag(dy: Float) = panel.dragBy(dy)
     override fun onDragEnd(vy: Float) = panel.release(vy)

@@ -18,7 +18,13 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
         fun onDragEnd(vy: Float)
         fun isItemDragging(): Boolean
         fun onItemDrag(action: Int, x: Float, y: Float)
+        fun onQuickTap(x: Float, y: Float)
     }
+
+    private var tapX = 0f
+    private var tapY = 0f
+    private var tapTime = 0L
+    private var tapMoved = false
 
     /** Last touch position, used to start an item drag from wherever the finger is. */
     var lastX = 0f
@@ -29,6 +35,13 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         lastX = ev.x
         lastY = ev.y
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                tapX = ev.x; tapY = ev.y; tapTime = ev.eventTime; tapMoved = false
+            }
+            MotionEvent.ACTION_MOVE -> if (abs(ev.x - tapX) > slop || abs(ev.y - tapY) > slop) tapMoved = true
+            MotionEvent.ACTION_UP -> if (!tapMoved && ev.eventTime - tapTime < 350) callback?.onQuickTap(tapX, tapY)
+        }
         return super.dispatchTouchEvent(ev)
     }
 

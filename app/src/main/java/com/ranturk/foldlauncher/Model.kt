@@ -52,6 +52,7 @@ class HomeLayout(
     val pages: MutableList<MutableList<Item>> = mutableListOf(),
     val dock: MutableList<Item?> = mutableListOf(),
     val feed: MutableList<Item> = mutableListOf(),
+    val feed2: MutableList<Item> = mutableListOf(),
 )
 
 /** Saves layouts as JSON files. Cover and inner screens each get their own home layout. */
@@ -126,7 +127,7 @@ object Store {
         o.optJSONArray("dock")?.let { a ->
             for (i in 0 until a.length()) dock.add(if (a.isNull(i)) null else Item.fromJson(a.getJSONObject(i)))
         }
-        return HomeLayout(pages, dock, items(o.optJSONArray("feed")))
+        return HomeLayout(pages, dock, items(o.optJSONArray("feed")), items(o.optJSONArray("feed2")))
     }
 
     fun saveHome(c: Context, profile: String, l: HomeLayout) {
@@ -136,6 +137,7 @@ object Store {
         })
         o.put("dock", JSONArray().apply { l.dock.forEach { put(it?.toJson() ?: JSONObject.NULL) } })
         o.put("feed", JSONArray().apply { l.feed.forEach { put(it.toJson()) } })
+        o.put("feed2", JSONArray().apply { l.feed2.forEach { put(it.toJson()) } })
         write(c, homeName(profile), o)
     }
 

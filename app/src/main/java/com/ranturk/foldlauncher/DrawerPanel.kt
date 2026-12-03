@@ -340,14 +340,14 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
             val id = k.removePrefix(Store.TRAY_FOLDER_PREFIX)
             val f = data.trayFolders[id]
             val apps = f?.apps ?: emptyList()
-            bind(FolderIconDrawable(apps.take(4).mapNotNull { repo.icon(it) }), f?.title ?: "Folder")
+            bind(FolderIconDrawable(apps.take(4).mapNotNull { repo.icon(it) }, FolderStyle.tileColor(context)), f?.title ?: "Folder")
             setOnClickListener { host.openTrayFolder(id) }
             host.bindBadge(this, apps)
         } else if (k.startsWith(Store.FOLDER_PREFIX)) {
             val id = k.removePrefix(Store.FOLDER_PREFIX)
             val f = data.folders[id]
             val apps = f?.apps ?: emptyList()
-            bind(FolderIconDrawable(apps.take(4).mapNotNull { repo.icon(it) }), f?.title ?: "Folder")
+            bind(FolderIconDrawable(apps.take(4).mapNotNull { repo.icon(it) }, FolderStyle.tileColor(context)), f?.title ?: "Folder")
             setOnClickListener { host.openDrawerFolder(id) }
             host.bindBadge(this, apps)
         } else {

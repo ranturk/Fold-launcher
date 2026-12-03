@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{margin:0;padding:0;background:transparent;width:100%;height:100%;overflow:hidden}
+jarvis-core-card{display:block;width:100%;height:100%}</style></head>
+<body>
+<script>
+// Adapted from the user's own "Jarvis Core Card v6" Home Assistant card, trimmed to just the globe for the dock.
+// Jarvis Core Card v6 - original "code globe" AI core for Home Assistant: a sphere built from rotating rings of code. Tap to talk to Jarvis.
+const TAU = Math.PI * 2;
+const SANS = '"Helvetica Neue","Segoe UI",Roboto,system-ui,sans-serif';
+const MONO = 'ui-monospace,"SF Mono",Menlo,Consolas,"Roboto Mono",monospace';
+const GW = 24, GH = 40, HEX = "0123456789ABCDEF";
+const TOKENS = ["0x3F", "0xA7", "1011", "0110", "fn", "=>", "{", "}", "await", "if", "sys", "::", "let", "ok", "core", "run", "sync", "node", "7E", "C4", "01", "10", "&&", "[]", "init", "void", "ai", "net", "io", "</>", "++", "==", "0xFF", "1100", "E9", "2B", "function", "return", "const", "while", "import", "async", "class", "null", "true", "0x7FFF", "0b1011", "=>{", "();", "[0]", "!=", "<<", ">>", "4D", "9A", "F0", "0101", "1001"];
+const KEYWORDS = { await: 1, if: 1, let: 1, fn: 1, void: 1, run: 1, init: 1, sync: 1, function: 1, return: 1, const: 1, while: 1, import: 1, async: 1, class: 1 };
+class JarvisCoreCard extends HTMLElement {
+  setConfig(config) {
+    this._config = Object.assign({ color: "#3fe0ff", accent: "#8b7bff", label: "JARVIS", subtitle: "tap to speak", pipeline_id: "preferred" }, config || {});
+    this._rgb = [this._hex(this._config.color), this._hex(this._config.accent)];
+    this._bg = null; this._atlas = null;
+  }
+  set hass(h) { this._hass = h; if (!this._root) this._build(); }
+  getCardSize() { return 9; }
+  getGridOptions() { return { columns: "full", rows: 9, min_rows: 5 }; }
+  _hex(h) { const n = parseInt(String(h).replace("#", ""), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+  _c(i, a) { const c = this._rgb[i]; return "rgba(" + c[0] + "," + c[1] + "," + c[2] + "," + (a < 0 ? 0 : a > 1 ? 1 : a) + ")"; }
+
+  _build() {
+    this._root = this.attachShadow({ mode: "open" });
+    this._root.innerHTML = '<style>ha-card{display:block;position:relative;overflow:visible;cursor:pointer;height:100%;min-height:0;background:transparent;border:none;border-radius:0}canvas{position:absolute;inset:0;width:100%;height:100%;display:block}</style><ha-card><canvas id="a"></canvas><canvas id="h"></canvas></ha-card>';
+    this._ca = this._root.getElementById("a"); this._ch = this._root.getElementById("h");
+    this._A = this._ca.getContext("2d"); this._H = this._ch.getContext("2d");
+    // Rings of code wrapped around a globe
+    const rows = [], bands = [];
+    for (const SH of [{ rs: 1, step: 0.04, tl: 0, dim: 1 }, { rs: 0.84, step: 0.043, tl: 0, dim: 0.85 }]) {
+    const step = SH.step, dh = step * 0.74, plan = [];
+    const tx = SH.tl ? 0.5 + Math.random() * 0.6 : 0, tz = SH.tl ? (Math.random() - 0.5) * 1.2 : 0;
+    let la = -1.27;
+    while (la < 1.27) {
+      const gaps = [], ng = Math.floor(Math.random() * 6);
+      for (let k = 0; k < ng; k++) gaps.push([Math.random() * TAU, 0.04 + Math.random() * (Math.random() < 0.3 ? 1.1 : 0.4)]);
+      const B = { spin: Math.random() * TAU, sp: 0, target: 0, next: 0, kick: 0, gaps: gaps };
+      bands.push(B);
+      const cnt = 1 + Math.floor(Math.random() * 9);
+      for (let k = 0; k < cnt && la < 1.27; k++) { plan.push([la, B]); la += step; }
+      la += step * (0.5 + Math.random() * 2.2);
+    }
+    this._bands = bands;
+    for (let i = 0; i < plan.length; i++) {
+      const lat = plan[i][0], B = plan[i][1];
+      const n = Math.max(8, Math.floor((TAU * Math.cos(lat)) / (dh * 0.62)));
+      const chars = [];
+      while (chars.length < n) {
+        const tok = TOKENS[Math.floor(Math.random() * TOKENS.length)], tint = KEYWORDS[tok] ? 2 : 0;
+        for (let k = 0; k < tok.length; k++) chars.push({ ch: tok[k], t: tint });
+        const gap = Math.random() < 0.14 ? 5 + Math.floor(Math.random() * 7) : 1 + Math.floor(Math.random() * 2);
+        for (let k = 0; k < gap; k++) chars.push(null);
+      }
+      chars.length = n;
+      const jit = (Math.random() - 0.5) * 0.12, rg = Math.random() < 0.25 ? [Math.random() * TAU, 0.1 + Math.random() * 0.6] : null;
+      for (let j = 0; j < n; j++) {
+        const a = (j / n) * TAU;
+        for (const g of B.gaps) { const d = ((((a - g[0] - jit) % TAU) + TAU) % TAU); if (d < g[1]) { chars[j] = null; break; } }
+        if (rg) { const d = ((((a - rg[0]) % TAU) + TAU) % TAU); if (d < rg[1]) chars[j] = null; }
+      }
+      rows.push({ cl: Math.cos(lat), sl: Math.sin(lat), cl2: Math.cos(lat + dh), sl2: Math.sin(lat + dh), n: n, chars: chars, b: B, rs: SH.rs, dim: SH.dim, tl: SH.tl, ct: Math.cos(tx), st: Math.sin(tx), cz: Math.cos(tz), sz: Math.sin(tz), hp: Math.random() * TAU, hs: (Math.random() < 0.5 ? -1 : 1) * (0.004 + Math.random() * 0.025), hon: Math.random() < 0.45 });
+    }
+    }
+    this._rows = rows;
+    this._orbits = [{ tx: 1.15, tz: 0.35, sp: 0.011 }, { tx: -0.95, tz: -0.5, sp: -0.008 }];
+    this._orbits.forEach((o) => { o.cx = Math.cos(o.tx); o.sx = Math.sin(o.tx); o.cz = Math.cos(o.tz); o.sz = Math.sin(o.tz); });
+    this._waves = []; this._flare = 0; this._t = 0; this._ay = 0; this._st = { on: 0, tot: 0, ok: 0 };
+    this._root.querySelector("ha-card").addEventListener("click", () => this._tap());
+    this._ro = new ResizeObserver(() => this._resize());
+    this._ro.observe(this._ca);
+    this._resize();
+    this._start();
+  }
+
+  _makeAtlas() {
+    const tints = [this._c(0, 1), "#ffffff", this._c(1, 1)], atlas = {};
+    const mk = (ch) => tints.map((col) => {
+      const c = document.createElement("canvas"); c.width = GW; c.height = GH;
+      const x = c.getContext("2d");
+      x.font = "500 " + Math.round(GH * 0.8) + "px " + MONO; x.textAlign = "center"; x.textBaseline = "middle";
+      x.fillStyle = col; x.fillText(ch, GW / 2, GH / 2 + 1);
+      return c;
+    });
+    for (const r of this._rows) for (const c of r.chars) if (c && !atlas[c.ch]) atlas[c.ch] = mk(c.ch);
+    for (let k = 0; k < HEX.length; k++) if (!atlas[HEX[k]]) atlas[HEX[k]] = mk(HEX[k]);
+    this._atlas = atlas;
+  }
+
+  _tap() {
+    this._flare = 1; this._waves.push({ r: 0 });
+    if (window.Orb) window.Orb.tap();
+  }
+
+  _resize() {
+    const r = this._ca.getBoundingClientRect();
+    this._dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this._w = r.width; this._h = r.height;
+    [this._ca, this._ch].forEach((c) => { c.width = Math.max(1, Math.round(r.width * this._dpr)); c.height = Math.max(1, Math.round(r.height * this._dpr)); });
+    this._A.setTransform(this._dpr, 0, 0, this._dpr, 0, 0);
+    this._H.setTransform(this._dpr, 0, 0, this._dpr, 0, 0);
+    this._bg = null;
+  }
+
+  connectedCallback() { if (this._root) this._start(); }
+  disconnectedCallback() { cancelAnimationFrame(this._raf); this._raf = null; }
+  _start() { if (this._raf) return; const loop = () => { this._draw(); this._raf = requestAnimationFrame(loop); }; this._raf = requestAnimationFrame(loop); }
+
+  _stats() {
+    const s = this._hass && this._hass.states; if (!s) return;
+    let on = 0, tot = 0, ok = 0;
+    for (const id in s) { tot++; const st = s[id].state; if (st !== "unavailable") ok++; if (st === "on" && id.indexOf("light.") === 0) on++; }
+    this._st = { on: on, tot: tot, ok: ok };
+  }
+
+  _makeBg() { this._A.clearRect(0, 0, this._w, this._h); this._bg = true; }
+
+  _txt(s, x, y, size, col, align, weight, ls, font) {
+    const H = this._H;
+    H.font = (weight || 400) + " " + size + "px " + (font || MONO);
+    H.textAlign = align || "left"; H.textBaseline = "alphabetic";
+    if ("letterSpacing" in H) H.letterSpacing = (ls || 0) + "px";
+    H.fillStyle = col; H.fillText(s, x, y);
+    if ("letterSpacing" in H) H.letterSpacing = "0px";
+  }
+
+  _arc(cx, cy, r, a0, a1, lw, col) {
+    const H = this._H; H.strokeStyle = col; H.lineWidth = lw;
+    H.beginPath(); H.arc(cx, cy, r, a0, a1); H.stroke();
+  }
+
+  _liquid(cx, cy, size, t, f) {
+    const N = 120;
+    if (!this._lq2) {
+      const c = document.createElement("canvas"); c.width = N; c.height = N;
+      const x = c.getContext("2d"), balls = [];
+      for (let i = 0; i < 7; i++) balls.push({ a: 0.003 + Math.random() * 0.008, b: 0.002 + Math.random() * 0.007, c: 0.004 + Math.random() * 0.008, p: Math.random() * TAU, q: Math.random() * TAU, s: Math.random() * TAU, r: 0.13 + Math.random() * 0.1 });
+      this._lq2 = { c: c, x: x, img: x.createImageData(N, N), balls: balls };
+    }
+    const L = this._lq2, d = L.img.data, B = [], spr = 0.26 + 0.1 * f;
+    for (const b of L.balls) {
+      const r = b.r * (0.85 + 0.3 * Math.sin(t * b.c * 1.3 + b.s)) * (1 + 0.1 * f);
+      B.push(spr * Math.sin(t * b.a + b.p) * Math.cos(t * b.b * 0.7 + b.s), spr * Math.cos(t * b.b + b.q) * Math.sin(t * b.c + b.p * 0.5 + 1), r * r);
+    }
+    const c0 = this._rgb[0], c1 = this._rgb[1], scan = ((t * 0.012) % 2.6) - 1.3, flick = 0.85 + 0.15 * Math.random();
+    if (!L.gl && Math.random() < 0.01) L.gl = { n: 4 + Math.floor(Math.random() * 6), y: Math.random() * 1.6 - 0.8, h: 0.05 + Math.random() * 0.15, dx: (Math.random() - 0.5) * 0.25 };
+    const G = L.gl; if (G && --G.n <= 0) L.gl = null;
+    const T = t * 0.01, Lx = -0.42, Ly = -0.58, Lz = 0.7, hz = Lz + 1, hl = Math.sqrt(Lx * Lx + Ly * Ly + hz * hz), Hx = Lx / hl, Hy = Ly / hl, Hz = hz / hl;
+    const hsv = (h, s) => {
+      const h6 = (((h % 1) + 1) % 1) * 6;
+      let r = Math.abs(h6 - 3) - 1, g = 2 - Math.abs(h6 - 2), b = 2 - Math.abs(h6 - 4);
+      r = r < 0 ? 0 : r > 1 ? 1 : r; g = g < 0 ? 0 : g > 1 ? 1 : g; b = b < 0 ? 0 : b > 1 ? 1 : b;
+      return [1 - s + s * r, 1 - s + s * g, 1 - s + s * b];
+    };
+    let k = 0;
+    for (let py = 0; py < N; py++) {
+      const v = (py / (N - 1)) * 2 - 1;
+      for (let px = 0; px < N; px++, k += 4) {
+        const u = (px / (N - 1)) * 2 - 1 + (G && Math.abs(v - G.y) < G.h ? G.dx : 0);
+        const wu = u + 0.07 * Math.sin(v * 7 + T * 1.3) + 0.035 * Math.sin(v * 13 - T * 2.1 + u * 4);
+        const wv = v + 0.07 * Math.sin(u * 6 - T * 1.1) + 0.035 * Math.sin(u * 11 + T * 1.7 + v * 5);
+        let F = 0, gx = 0, gy = 0;
+        for (let i = 0; i < B.length; i += 3) {
+          const dx = wu - B[i], dy = wv - B[i + 1], dd = dx * dx + dy * dy + 1e-4, val = B[i + 2] / dd, w = (2 * val) / dd;
+          F += val; gx -= w * dx; gy -= w * dy;
+        }
+        if (F < 0.7) { d[k + 3] = 0; continue; }
+        if (F < 1) {
+          const a = (F - 0.7) / 0.3;
+          d[k] = c0[0]; d[k + 1] = c0[1]; d[k + 2] = c0[2]; d[k + 3] = a * a * a * 110 * flick;
+          continue;
+        }
+        let nx = -gx * 0.22 + 0.32 * Math.sin(wu * 18 + wv * 6 + T * 3), ny = -gy * 0.22 + 0.32 * Math.cos(wv * 16 - wu * 5 - T * 2.6), nz = 1;
+        const nl = Math.sqrt(nx * nx + ny * ny + 1); nx /= nl; ny /= nl; nz /= nl;
+        const rx = 2 * nz * nx, ry = 2 * nz * ny;
+        let env = 0.5 + 0.5 * Math.sin(ry * 6 + rx * 2.5 + T * 0.8); env = 0.06 + 0.94 * env * env * env;
+        let sp = Math.max(0, nx * Hx + ny * Hy + nz * Hz); sp *= sp; sp *= sp; sp *= sp; sp *= sp; sp *= sp;
+        const fr = (1 - nz) * (1 - nz), mx = 0.5 + 0.5 * Math.sin((Math.atan2(ry, rx) / TAU + v * 0.35 + u * 0.15 + T * 0.05) * TAU);
+        const cr = c0[0] * (1 - mx) + c1[0] * mx, cg = c0[1] * (1 - mx) + c1[1] * mx, cb = c0[2] * (1 - mx) + c1[2] * mx;
+        const e = Math.min(1, (F - 1) / 0.08), sl = py % 3 === 0 ? 0.3 : 1, band = Math.exp(-(v - scan) * (v - scan) * 120);
+        const lum = (env * 0.9 + fr * 1.6 + band * 0.8) * sl * flick, hs = 255 * sp * 0.85 * sl;
+        let rr = cr * lum + hs, gg = cg * lum + hs, bb = cb * lum + hs;
+        d[k] = rr > 255 ? 255 : rr; d[k + 1] = gg > 255 ? 255 : gg; d[k + 2] = bb > 255 ? 255 : bb;
+        d[k + 3] = 255 * e * Math.min(1, 0.28 + 0.5 * env + fr * 1.2 + band * 0.5) * sl;
+      }
+    }
+    L.x.putImageData(L.img, 0, 0);
+    const H = this._H; H.imageSmoothingEnabled = true;
+    H.drawImage(L.c, cx - size, cy - size, size * 2, size * 2);
+  }
+
+  _liquidOld(cx, cy, size, t, f) {
+    const N = 104;
+    if (!this._lq) {
+      const c = document.createElement("canvas"); c.width = N; c.height = N;
+      const x = c.getContext("2d");
+      this._lq = { c: c, x: x, img: x.createImageData(N, N), balls: [] };
+      for (let i = 0; i < 6; i++) this._lq.balls.push({ o: 0.2, a: 0.004 + Math.random() * 0.011, b: 0.003 + Math.random() * 0.009, c: 0.005 + Math.random() * 0.011, p: Math.random() * TAU, q: Math.random() * TAU, s: Math.random() * TAU, r: 0.12 + Math.random() * 0.1 });
+      for (let i = 0; i < 3; i++) this._lq.balls.push({ o: 0.5 + Math.random() * 0.14, a: (0.004 + Math.random() * 0.006) * (i % 2 ? 1 : -1), b: 0.002 + Math.random() * 0.004, c: 0.006, p: Math.random() * TAU, q: Math.random() * TAU, s: Math.random() * TAU, r: 0.035 + Math.random() * 0.035, sat: 1 });
+    }
+    const L = this._lq, d = L.img.data, B = [];
+    for (const b of L.balls) {
+      let x, y;
+      if (b.sat) {
+        const rad = b.o * (1 + 0.15 * Math.sin(t * b.b + b.s)) + 0.12 * f;
+        x = rad * Math.cos(t * b.a + b.p); y = rad * 0.8 * Math.sin(t * b.a + b.p);
+      } else {
+        const sp = b.o + 0.1 * f;
+        x = sp * Math.sin(t * b.a + b.p) * Math.cos(t * b.b * 0.7 + b.s);
+        y = sp * Math.cos(t * b.b + b.q) * Math.sin(t * b.c + b.p * 0.5 + 1);
+      }
+      const r = b.r * (0.82 + 0.3 * Math.sin(t * b.c * 1.3 + b.s)) * (1 + 0.1 * f);
+      B.push(x, y, r * r);
+    }
+    const c0 = this._rgb[0], c1 = this._rgb[1];
+    const lx = -0.45, ly = -0.6, lz = 0.66, hz0 = lz + 1, hl = Math.sqrt(lx * lx + ly * ly + hz0 * hz0);
+    const Hx = lx / hl, Hy = ly / hl, Hz = hz0 / hl;
+    let k = 0;
+    for (let py = 0; py < N; py++) {
+      const v = (py / (N - 1)) * 2 - 1;
+      for (let px = 0; px < N; px++, k += 4) {
+        const u = (px / (N - 1)) * 2 - 1;
+        let F = 0, gx = 0, gy = 0;
+        for (let i = 0; i < B.length; i += 3) {
+          const dx = u - B[i], dy = v - B[i + 1], dd = dx * dx + dy * dy + 1e-4, val = B[i + 2] / dd, w = (2 * val) / dd;
+          F += val; gx -= w * dx; gy -= w * dy;
+        }
+        if (F < 0.22) { d[k + 3] = 0; continue; }
+        if (F < 1) {
+          const fade = (F - 0.22) / 0.78, q = (F * 9 - t * 0.012) % 1, ln = q < 0.16 ? 1 - q / 0.16 : 0;
+          const a = ln * fade * 150 + fade * fade * fade * 40;
+          d[k] = 200 + c0[0] * 0.2; d[k + 1] = 210 + c0[1] * 0.17; d[k + 2] = 220 + c0[2] * 0.14; d[k + 3] = a > 255 ? 255 : a;
+          continue;
+        }
+        let nx = -gx * 0.25, ny = -gy * 0.25, nz = 1;
+        const nl = Math.sqrt(nx * nx + ny * ny + 1); nx /= nl; ny /= nl; nz /= nl;
+        let sp = Math.max(0, nx * Hx + ny * Hy + nz * Hz); sp *= sp; sp *= sp; sp *= sp; sp *= sp; sp *= sp;
+        const fr = (1 - nz) * (1 - nz);
+        const ry = 2 * nz * ny, rx = 2 * nz * nx;
+        let env = ry < 0 ? 0.1 + 0.9 * Math.min(1, -ry / 0.55) : 0.1 + 0.42 * Math.min(1, ry / 0.7);
+        env += 0.12 * Math.sin(rx * 5 + t * 0.01) - 0.1 * Math.exp(-ry * ry * 60);
+        if (env < 0.04) env = 0.04;
+        const e = Math.min(1, (F - 1) / 0.1), base = env * 235;
+        let rr = base * 0.92 + c0[0] * 0.1 * env + c1[0] * fr * 0.5 + 255 * sp;
+        let gg = base * 0.95 + c0[1] * 0.1 * env + c1[1] * fr * 0.5 + 255 * sp;
+        let bb = base + c0[2] * 0.12 * env + c1[2] * fr * 0.5 + 255 * sp;
+        d[k] = rr > 255 ? 255 : rr; d[k + 1] = gg > 255 ? 255 : gg; d[k + 2] = bb > 255 ? 255 : bb;
+        d[k + 3] = 255 * e;
+      }
+    }
+    L.x.putImageData(L.img, 0, 0);
+    const H = this._H; H.imageSmoothingEnabled = true;
+    H.drawImage(L.c, cx - size, cy - size, size * 2, size * 2);
+  }
+
+  _draw() {
+    const H = this._H, w = this._w, h = this._h, dpr = this._dpr;
+    if (!w || !h) return;
+    const t = ++this._t, f = (this._flare *= 0.97);
+    if (!this._bg) this._makeBg();
+    if (!this._atlas) this._makeAtlas();
+    if (t % 90 === 1) this._stats();
+    const cx = w / 2, cy = h / 2;
+    const R0 = Math.min(w, h) / 4.5;
+    const R = R0 * (1 + 0.012 * Math.sin(t * 0.03));
+    const RS = R * 1.52 * (1 + 0.06 * f);
+    this._ay += 0.003 + 0.02 * f;
+    const ay = this._ay, ax = 0.3 + 0.1 * Math.sin(t * 0.004);
+    const cyw = Math.cos(ay), syw = Math.sin(ay), cxw = Math.cos(ax), sxw = Math.sin(ax);
+    const pr = (x, y, z, rad) => {
+      const x1 = x * cyw + z * syw, z1 = -x * syw + z * cyw, y1 = y * cxw - z1 * sxw, z2 = y * sxw + z1 * cxw, s = 3 / (3 + z2);
+      return [cx + x1 * rad * s, cy + y1 * rad * s, z2];
+    };
+    const sp = (r, x, y, z, rad) => {
+      if (!r.tl) return pr(x, y, z, rad);
+      const y1 = y * r.ct - z * r.st, z1 = y * r.st + z * r.ct;
+      return pr(x * r.cz - y1 * r.sz, x * r.sz + y1 * r.cz, z1, rad);
+    };
+
+    H.setTransform(dpr, 0, 0, dpr, 0, 0);
+    H.clearRect(0, 0, w, h);
+    H.globalCompositeOperation = "lighter";
+
+    // Core glow, nucleus, light streak
+    let g = H.createRadialGradient(cx, cy, 0, cx, cy, R * 2.0);
+    g.addColorStop(0, this._c(0, 0.24 + 0.3 * f)); g.addColorStop(0.4, this._c(1, 0.07 + 0.1 * f)); g.addColorStop(1, this._c(0, 0));
+    H.fillStyle = g; H.beginPath(); H.arc(cx, cy, R * 2.0, 0, TAU); H.fill();
+    this._liquid(cx, cy, R * (0.34 + 0.06 * f), t, f);
+    const fl = R * (2.2 + 1.2 * f);
+    g = H.createLinearGradient(cx - fl, 0, cx + fl, 0);
+    g.addColorStop(0, "rgba(255,255,255,0)"); g.addColorStop(0.5, "rgba(255,255,255," + Math.min(1, 0.5 + 0.5 * f) + ")"); g.addColorStop(1, "rgba(255,255,255,0)");
+    H.fillStyle = g; H.fillRect(cx - fl, cy - 0.75, fl * 2, 1.5);
+    g = H.createLinearGradient(cx - fl, 0, cx + fl, 0);
+    g.addColorStop(0, this._c(0, 0)); g.addColorStop(0.5, this._c(0, 0.14 + 0.2 * f)); g.addColorStop(1, this._c(0, 0));
+    H.fillStyle = g; H.fillRect(cx - fl, cy - 5, fl * 2, 10);
+
+    // Code globe: every character is mapped onto the sphere surface
+    const rows = this._rows, atlas = this._atlas, NR = rows.length;
+    H.fillStyle = this._c(0, 1);
+    let flat = false;
+    for (let m = 0; m < 30; m++) {
+      const r = rows[Math.floor(Math.random() * NR)], c = r.chars[Math.floor(Math.random() * r.n)];
+      if (c && HEX.indexOf(c.ch) >= 0) c.ch = HEX[Math.floor(Math.random() * 16)];
+    }
+    for (const B of this._bands) {
+      if (t >= B.next) {
+        B.target = Math.random() < 0.12 ? 0 : (Math.random() < 0.5 ? -1 : 1) * (0.0003 + Math.random() * 0.0045);
+        if (Math.random() < 0.3) B.kick = (Math.random() - 0.5) * 1.2;
+        B.next = t + 40 + Math.random() * 400;
+      }
+      B.sp += (B.target - B.sp) * 0.02;
+      B.spin += B.sp * (1 + 8 * f) + B.kick * 0.09;
+      B.kick *= 0.91;
+    }
+    for (let i = 0; i < NR; i++) {
+      const r = rows[i];
+      // band-driven rotation
+      const dl = TAU / r.n, hd = dl / 2, head = (((t * r.hs + r.hp) % TAU) + TAU) % TAU;
+      let flash = 0;
+      if (f > 0.04) { flash = 1 - Math.abs((r.sl + 1) / 2 - (1 - f) * 1.3) * 6; if (flash < 0) flash = 0; }
+      for (let j = 0; j < r.n; j++) {
+        const c = r.chars[j]; if (!c) continue;
+        const ll = j * dl, lo = ll + r.b.spin;
+        const pc = sp(r, r.cl * Math.cos(lo), r.sl, r.cl * Math.sin(lo), RS * r.rs);
+        if (pc[2] > 0.12) {
+          if (!flat) { H.setTransform(dpr, 0, 0, dpr, 0, 0); flat = true; }
+          H.globalAlpha = 0.1 + 0.12 * (1 - pc[2]) + 0.3 * flash;
+          if (j % 2 === 0) H.fillRect(pc[0] - 0.75, pc[1] - 0.4, 1.5, 0.8);
+          continue;
+        }
+        flat = false;
+        const p1 = sp(r, r.cl * Math.cos(lo - hd), r.sl, r.cl * Math.sin(lo - hd), RS * r.rs);
+        const p2 = sp(r, r.cl * Math.cos(lo + hd), r.sl, r.cl * Math.sin(lo + hd), RS * r.rs);
+        const p3 = sp(r, r.cl2 * Math.cos(lo), r.sl2, r.cl2 * Math.sin(lo), RS * r.rs);
+        const mx = (p1[0] + p2[0]) / 2, my = (p1[1] + p2[1]) / 2;
+        const fr = 0.5 - ((p1[2] + p2[2]) / 2) * 0.5;
+        let d = head - ll; if (d < 0) d += TAU;
+        const boost = r.hon && d < 0.5 ? 1 - d / 0.5 : 0;
+        let al = (0.08 + 0.92 * fr * fr) * (1 + boost * 1.3 + flash * 1.6);
+        if (al > 1) al = 1;
+        H.globalAlpha = al * r.dim;
+        H.setTransform((dpr * (p2[0] - p1[0])) / GW, (dpr * (p2[1] - p1[1])) / GW, (dpr * (p3[0] - mx)) / GH, (dpr * (p3[1] - my)) / GH, dpr * mx, dpr * my);
+        H.drawImage(atlas[c.ch][boost > 0.45 || flash > 0.5 ? 1 : c.t], -GW / 2, -GH / 2);
+      }
+    }
+    H.setTransform(dpr, 0, 0, dpr, 0, 0);
+    H.globalAlpha = 1;
+
+    // Hairline orbits with a travelling point of light
+    for (const o of this._orbits) {
+      const op = (u) => {
+        const x = Math.cos(u), z = Math.sin(u), y1 = -z * o.sx, z1 = z * o.cx;
+        return pr(x * o.cz - y1 * o.sz, x * o.sz + y1 * o.cz, z1, RS * 1.17);
+      };
+      H.strokeStyle = "rgba(255,255,255,0.28)"; H.lineWidth = 0.8; H.beginPath();
+      for (let i = 0; i <= 72; i++) { const q = op((i / 72) * TAU); if (i) H.lineTo(q[0], q[1]); else H.moveTo(q[0], q[1]); }
+      H.stroke();
+      const q = op(t * o.sp), a = 0.95 - q[2] * 0.3;
+      g = H.createRadialGradient(q[0], q[1], 0, q[0], q[1], 9);
+      g.addColorStop(0, "rgba(255,255,255," + a + ")"); g.addColorStop(0.25, this._c(0, a * 0.6)); g.addColorStop(1, this._c(0, 0));
+      H.fillStyle = g; H.beginPath(); H.arc(q[0], q[1], 9, 0, TAU); H.fill();
+    }
+
+    // Instrument ring
+    this._arc(cx, cy, R * 2.02, 0, TAU, 1, this._c(0, 0.2));
+    H.strokeStyle = this._c(0, 0.45); H.lineWidth = 1; H.beginPath();
+    for (let i = 0; i < 120; i++) {
+      const a = (i / 120) * TAU + t * 0.0012, r1 = R * 2.02, r2 = r1 + (i % 10 === 0 ? R * 0.07 : R * 0.03), ca = Math.cos(a), sa = Math.sin(a);
+      H.moveTo(cx + ca * r1, cy + sa * r1); H.lineTo(cx + ca * r2, cy + sa * r2);
+    }
+    H.stroke();
+    for (let k = 0; k < 2; k++) { const a0 = k * Math.PI - t * 0.005; this._arc(cx, cy, R * 2.14, a0, a0 + 0.9, 1.5, this._c(k ? 1 : 0, 0.85)); }
+
+    // Tap shockwaves
+    this._waves = this._waves.filter((v) => v.r < 1);
+    for (const v of this._waves) { v.r += 0.025; this._arc(cx, cy, R * (0.3 + v.r * 2.8), 0, TAU, 1.5, this._c(0, (1 - v.r) * 0.8)); }
+
+    H.globalCompositeOperation = "source-over";
+  }
+}
+if (!customElements.get("jarvis-core-card")) customElements.define("jarvis-core-card", JarvisCoreCard);
+window.customCards = window.customCards || [];
+window.customCards.push({ type: "jarvis-core-card", name: "Jarvis Core", description: "Code-globe AI core. Tap to talk to Jarvis." });
+
+const card = document.createElement("jarvis-core-card");
+card.setConfig({});
+document.body.appendChild(card);
+card.hass = { states: {} };
+let thinkTimer = null;
+window.setThinking = function (on) {
+  clearInterval(thinkTimer);
+  if (on) thinkTimer = setInterval(function () { card._flare = Math.max(card._flare || 0, 0.6); }, 120);
+};
+window.pulse = function () { card._flare = 1; card._waves.push({ r: 0 }); };
+</script>
+</body></html>

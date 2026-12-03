@@ -79,7 +79,7 @@ class LauncherWidgetView(ctx: Context) : AppWidgetHostView(ctx) {
 
 /** Handles adding widgets: binding permission, the widget's setup screen, and caching views. */
 class WidgetController(private val activity: Activity, private val place: (Int, Target) -> Unit) {
-    data class Target(val feed: Boolean, val page: Int = 0, val cx: Int = -1, val cy: Int = -1)
+    data class Target(val feed: Boolean, val page: Int = 0, val cx: Int = -1, val cy: Int = -1, val right: Boolean = false)
 
     private val host get() = LauncherApp.instance.widgetHost
     val awm: AppWidgetManager = AppWidgetManager.getInstance(activity)

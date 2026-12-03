@@ -12,4 +12,6 @@
     <string-array name="orb_action_values"><item>jarvis</item><item>claude</item></string-array>
     <string-array name="wp_sources"><item>Bing</item><item>Wikimedia picture of the day</item><item>NASA astronomy picture of the day</item></string-array>
     <string-array name="wp_source_values"><item>bing</item><item>wikimedia</item><item>nasa</item></string-array>
+    <string-array name="orb_styles"><item>Jarvis core (from Home Assistant)</item><item>Simple glow</item></string-array>
+    <string-array name="orb_style_values"><item>core</item><item>simple</item></string-array>
 </resources>

@@ -95,8 +95,8 @@ class IconView(ctx: Context, showLabel: Boolean, iconSize: Int) : LinearLayout(c
 }
 
 /** Folder icon: up to four app icons in a 2x2 grid on a frosted tile. */
-class FolderIconDrawable(private val icons: List<Drawable>) : Drawable() {
-    private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55FFFFFF }
+class FolderIconDrawable(private val icons: List<Drawable>, tile: Int = 0x55FFFFFF) : Drawable() {
+    private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = tile }
 
     override fun draw(canvas: Canvas) {
         val b = bounds
