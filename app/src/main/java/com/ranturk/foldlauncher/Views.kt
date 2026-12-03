@@ -205,7 +205,7 @@ class OrbView(ctx: Context) : View(ctx) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         val cx = w / 2f
         val cy = h / 2f
-        r = min(w, h) / 2f * 0.7f
+        r = min(w, h) / 2f * 0.86f
         if (r <= 0f) return
         glow.shader = RadialGradient(cx, cy, r * 1.4f, intArrayOf(0x9900D8FF.toInt(), 0x0000D8FF), null, Shader.TileMode.CLAMP)
         core.shader = RadialGradient(

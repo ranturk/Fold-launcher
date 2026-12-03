@@ -18,8 +18,11 @@ object Prefs {
 
     fun gridCols(c: Context) = int(c, "grid_cols_${profile(c)}", if (inner(c)) 6 else 4)
     fun gridRows(c: Context) = int(c, "grid_rows_${profile(c)}", if (inner(c)) 5 else 6)
-    fun drawerCols(c: Context) = int(c, "drawer_cols_${profile(c)}", if (inner(c)) 6 else 4)
+    fun drawerCols(c: Context) = int(c, "drawer_cols_${profile(c)}", if (inner(c)) 6 else 5)
     fun drawerRows(c: Context) = int(c, "drawer_rows_${profile(c)}", if (inner(c)) 5 else 6)
     fun dockCount(c: Context) = int(c, "dock_count", 6)
     fun iconSizeDp(c: Context) = if (inner(c)) 56 else 48
+
+    /** Height of the dock row (without the navigation bar), sized so the orb can sit a bit larger than the icons. */
+    fun dockRowPx(c: Context) = c.dp(iconSizeDp(c) + 36)
 }

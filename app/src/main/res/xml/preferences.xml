@@ -23,7 +23,7 @@
 
     <PreferenceCategory app:title="Jarvis">
         <ListPreference
-            app:defaultValue="jarvis"
+            app:defaultValue="claude"
             app:entries="@array/orb_actions"
             app:entryValues="@array/orb_action_values"
             app:key="orb_action"
@@ -92,7 +92,7 @@
             app:key="grid_cols_cover" app:title="Home screen columns" app:useSimpleSummaryProvider="true" />
         <ListPreference app:defaultValue="6" app:entries="@array/counts" app:entryValues="@array/counts"
             app:key="grid_rows_cover" app:title="Home screen rows" app:useSimpleSummaryProvider="true" />
-        <ListPreference app:defaultValue="4" app:entries="@array/counts" app:entryValues="@array/counts"
+        <ListPreference app:defaultValue="5" app:entries="@array/counts" app:entryValues="@array/counts"
             app:key="drawer_cols_cover" app:title="App drawer columns" app:useSimpleSummaryProvider="true" />
         <ListPreference app:defaultValue="6" app:entries="@array/counts" app:entryValues="@array/counts"
             app:key="drawer_rows_cover" app:title="App drawer rows" app:useSimpleSummaryProvider="true" />

@@ -138,7 +138,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         rows = Prefs.gridRows(this)
         dockCount = Prefs.dockCount(this)
         iconSize = dp(Prefs.iconSizeDp(this))
-        dockH = iconSize + dp(28)
+        dockH = Prefs.dockRowPx(this)
         slop = ViewConfiguration.get(this).scaledTouchSlop
         Badges.enabled = Prefs.bool(this, "badges", true)
 
@@ -294,6 +294,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         dock = LinearLayout(this)
         dock.orientation = LinearLayout.HORIZONTAL
         dock.gravity = Gravity.CENTER_VERTICAL
+        dock.clipChildren = false
+        dock.clipToPadding = false
         root.addView(dock, FrameLayout.LayoutParams(MATCH, dockH, Gravity.BOTTOM))
         buildDock()
 
@@ -311,12 +313,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         dots.count = pagerCount()
         pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
-                val p = position + positionOffset
-                val total = pagerCount() - 1
-                val f = if (total > 0) p / total else 0.5f
-                bg.setScroll(f)
-                panel.setWallpaperScroll(f)
-                dots.setPosition(p)
+                dots.setPosition(position + positionOffset)
             }
         })
 
@@ -488,7 +485,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 o.setOnClickListener { orbAction(primary = true) }
                 o.setOnLongClickListener { orbAction(primary = false); true }
                 orb = o
-                dock.addView(o, LinearLayout.LayoutParams(0, MATCH, 1.2f))
+                dock.addView(o, LinearLayout.LayoutParams(0, MATCH, 1.5f))
             }
             val item = home.dock.getOrNull(i)
             val v = item?.let { viewForItem(it, Source.DOCK, i) } ?: View(this).apply {
@@ -1684,6 +1681,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     override fun dockHeight() = dock.height
 
     override fun onPanelMoved(t: Float, trayOffset: Float, h: Float) {
+        // The dock rides up with the sheet, revealing the tray underneath it.
+        dock.translationY = min(0f, panel.dockTopFor(t) - dock.top)
         val a = if (trayOffset > 0f) (t / trayOffset).coerceIn(0f, 1f) else 1f
         dock.alpha = a
         dock.visibility = if (a <= 0.01f) View.INVISIBLE else View.VISIBLE

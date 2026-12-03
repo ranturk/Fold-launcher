@@ -13,6 +13,14 @@ class LauncherApp : Application() {
         super.onCreate()
         instance = this
         PreferenceManager.setDefaultValues(this, R.xml.preferences, false)
+        val sp = Prefs.sp(this)
+        if (!sp.getBoolean("migrated_v8", false)) {
+            sp.edit()
+                .putString("orb_action", "claude")
+                .putString("drawer_cols_cover", "5")
+                .putBoolean("migrated_v8", true)
+                .apply()
+        }
         apps = AppRepository(this)
         widgetHost = LauncherWidgetHost(this, HOST_ID)
         BingWallpaper.schedule(this)

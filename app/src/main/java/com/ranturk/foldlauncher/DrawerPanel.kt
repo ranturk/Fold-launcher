@@ -68,6 +68,7 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
     private val body = FrameLayout(ctx)
     private val trayBlock = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
     private val trayFrame = FrameLayout(ctx)
+    private val navSpacer = View(ctx)
     private val tray = CellLayout(ctx, trayCols, TRAY_ROWS)
     private val hint = TextView(ctx)
     private val rest = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
@@ -131,6 +132,8 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
             topMargin = ctx.dp(10)
             bottomMargin = ctx.dp(10)
         })
+        // The dock itself slides up into this space, so the tray opens underneath it like Microsoft Launcher.
+        trayBlock.addView(View(ctx), LinearLayout.LayoutParams(MATCH, Prefs.dockRowPx(ctx)))
         tray.listener = object : CellLayout.Listener {
             override fun onEmptyLongPress(cx: Int, cy: Int) = host.onTrayEmptyLongPress()
         }
@@ -149,11 +152,14 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
             setPadding(ctx.dp(12), ctx.dp(4), ctx.dp(12), ctx.dp(12))
         }
         torchIcon = quickButton(quick, R.drawable.ic_flash, "Flashlight") { toggleTorch() }
-        quickButton(quick, R.drawable.ic_wifi, "Wi-Fi") { open(Intent(Settings.Panel.ACTION_WIFI)) }
-        quickButton(quick, R.drawable.ic_bluetooth, "Bluetooth") { open(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+        quick.addView(SpotifyCard(ctx), LinearLayout.LayoutParams(0, WRAP, 2.8f).apply {
+            marginStart = ctx.dp(6)
+            marginEnd = ctx.dp(6)
+        })
         quickButton(quick, R.drawable.ic_settings, "Settings") { open(Intent(Settings.ACTION_SETTINGS)) }
         if (torchId == null) (torchIcon.parent as View).visibility = GONE
         trayBlock.addView(quick, LinearLayout.LayoutParams(MATCH, WRAP))
+        trayBlock.addView(navSpacer, LinearLayout.LayoutParams(MATCH, 0))
 
         // ---- Full drawer ----
         search.hint = "Search apps"
@@ -270,7 +276,11 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
 
     fun applyInsets(top: Int, bottom: Int) {
         rest.setPadding(0, top + dp(12), 0, bottom + dp(8))
+        navSpacer.layoutParams = navSpacer.layoutParams.apply { height = bottom }
     }
+
+    /** Where the dock row's top edge should sit for a given sheet position (handle area above it). */
+    fun dockTopFor(t: Float): Float = t + dp(24)
 
     // ---- Content ----
 
@@ -428,7 +438,7 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
 
     // ---- Position & animation ----
 
-    private fun trayOffset(): Float = max(0f, (height - trayBlock.height - host.dockHeight()).toFloat())
+    private fun trayOffset(): Float = max(0f, (height - trayBlock.height).toFloat())
 
     fun isOpen() = visibility == VISIBLE
 
