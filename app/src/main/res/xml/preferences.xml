@@ -30,6 +30,11 @@
             app:title="Tapping the orb opens"
             app:useSimpleSummaryProvider="true" />
         <EditTextPreference
+            app:dialogMessage="Paste the link to the Claude chat or project you want the orb to open. On claude.ai in your browser, open the chat or project and copy the address, like https://claude.ai/project/…"
+            app:key="claude_link"
+            app:summary="Leave blank to just open the Claude app"
+            app:title="Claude chat or project to open" />
+        <EditTextPreference
             app:dialogMessage="Your Nabu Casa address, like https://abc123.ui.nabu.casa"
             app:key="ha_url"
             app:title="Home Assistant address"

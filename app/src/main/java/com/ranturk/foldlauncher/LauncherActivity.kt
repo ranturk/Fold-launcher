@@ -70,6 +70,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         class Merge(val target: Item) : DropTarget()
         class Dock(val slot: Int) : DropTarget()
         class Drawer(val index: Int, val merge: Boolean) : DropTarget()
+        class Tray(val index: Int, val merge: Boolean) : DropTarget()
     }
 
     private class Drag(
@@ -261,6 +262,28 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PHOTO) {
+            val uri = data?.data
+            if (resultCode == RESULT_OK && uri != null) {
+                val dest = BingWallpaper.customFile(this, profile)
+                thread {
+                    val ok = try {
+                        contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use { input.copyTo(it) } } != null
+                    } catch (e: Exception) {
+                        false
+                    }
+                    runOnUiThread {
+                        if (ok) {
+                            Prefs.sp(this).edit().putString("wp_source_$profile", "photo").apply()
+                            loadBackground()
+                        } else {
+                            toast("Couldn't use that photo")
+                        }
+                    }
+                }
+            }
+            return
+        }
         if (requestCode == WidgetController.REQ_PICK) {
             if (resultCode == RESULT_OK && data != null) {
                 val provider = data.parcelable<ComponentName>("provider")
@@ -573,6 +596,19 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun cleanupDrawerFolders() {
         val known = repo.apps
+        for (id in drawer.trayFolders.keys.toList()) {
+            val f = drawer.trayFolders[id] ?: continue
+            f.apps.retainAll { known.containsKey(it) }
+            val token = Store.TRAY_FOLDER_PREFIX + id
+            if (f.apps.size <= 1) {
+                drawer.trayFolders.remove(id)
+                val i = drawer.tray.indexOf(token)
+                if (i >= 0) {
+                    drawer.tray.removeAt(i)
+                    if (f.apps.size == 1 && !drawer.tray.contains(f.apps[0])) drawer.tray.add(i, f.apps[0])
+                }
+            }
+        }
         val ids = drawer.folders.keys.toList()
         for (id in ids) {
             val f = drawer.folders[id] ?: continue
@@ -609,7 +645,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     }
                 }
             }
-            drawer.tray.retainAll { ok(it) }
+            drawer.tray.retainAll {
+                ok(it) || (it.startsWith(Store.TRAY_FOLDER_PREFIX) &&
+                    drawer.trayFolders.containsKey(it.removePrefix(Store.TRAY_FOLDER_PREFIX)))
+            }
             cleanupDrawerFolders()
         }
         while (home.dock.size < dockCount) home.dock.add(null)
@@ -684,7 +723,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun dragType(d: Drag): String = when (d.src) {
         DragSrc.HOME, DragSrc.DOCK -> d.item?.type ?: Item.APP
-        else -> if (d.key?.startsWith(Store.FOLDER_PREFIX) == true) Item.FOLDER else Item.APP
+        else -> if (d.key?.startsWith(Store.FOLDER_PREFIX) == true || d.key?.startsWith(Store.TRAY_FOLDER_PREFIX) == true) {
+            Item.FOLDER
+        } else {
+            Item.APP
+        }
     }
 
     private fun dragAppKey(d: Drag): String? = if (dragType(d) != Item.APP) null else when (d.src) {
@@ -698,14 +741,24 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             if (hypot(x - d.startX, y - d.startY) < slop) return
             d.moved = true
             popup?.dismiss()
-            if (d.src == DragSrc.TRAY) {
-                d.homeMode = true
-                panel.close()
-            }
             showDropZone(d)
         }
         d.float.x = x - d.offX
         d.float.y = y - d.offY
+
+        if (d.src == DragSrc.TRAY && !d.homeMode) {
+            if (y < panel.translationY) {
+                // Dragged up out of the tray: place it on the home screen instead.
+                d.homeMode = true
+                panel.clearHover()
+                panel.close()
+                d.target = null
+                return
+            }
+            clearTargets()
+            d.target = panel.trayHoverAt(x, y)?.let { DropTarget.Tray(it.first, it.second) }
+            return
+        }
 
         if (d.src == DragSrc.DRAWER && !d.homeMode) {
             if (y < panel.gridTop()) {
@@ -883,6 +936,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 drawer.folders[key.removePrefix(Store.FOLDER_PREFIX)]?.let {
                     Item(Item.FOLDER, title = it.title, apps = it.apps.toMutableList())
                 }
+            } else if (key.startsWith(Store.TRAY_FOLDER_PREFIX)) {
+                drawer.trayFolders[key.removePrefix(Store.TRAY_FOLDER_PREFIX)]?.let {
+                    Item(Item.FOLDER, title = it.title, apps = it.apps.toMutableList())
+                }
             } else {
                 Item.app(key)
             }
@@ -943,7 +1000,37 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 saveAndRefresh()
             }
             is DropTarget.Drawer -> drawerDrop(d, t)
+            is DropTarget.Tray -> trayDrop(d, t)
         }
+    }
+
+    private fun trayDrop(d: Drag, t: DropTarget.Tray) {
+        val e = d.key ?: return
+        val list = panel.trayEntries(drawer).toMutableList()
+        if (t.merge && !e.startsWith(Store.TRAY_FOLDER_PREFIX)) {
+            val target = list.getOrNull(t.index) ?: return
+            if (target == e) return
+            if (target.startsWith(Store.TRAY_FOLDER_PREFIX)) {
+                drawer.trayFolders[target.removePrefix(Store.TRAY_FOLDER_PREFIX)]?.apps?.let { if (!it.contains(e)) it.add(e) }
+                list.remove(e)
+            } else {
+                val id = System.currentTimeMillis().toString(36)
+                drawer.trayFolders[id] = Store.DrawerFolder("Folder", mutableListOf(target, e))
+                val ti = list.indexOf(target)
+                if (ti >= 0) list[ti] = Store.TRAY_FOLDER_PREFIX + id
+                list.remove(e)
+            }
+        } else {
+            val from = list.indexOf(e)
+            if (from < 0) return
+            var to = t.index
+            list.removeAt(from)
+            if (from < to) to--
+            list.add(to.coerceIn(0, list.size), e)
+        }
+        drawer.tray.clear()
+        drawer.tray.addAll(list)
+        saveDrawer()
     }
 
     private fun drawerDrop(d: Drag, t: DropTarget.Drawer) {
@@ -1277,15 +1364,61 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             opts += opt("Remove this page") { home.pages.removeAt(page); saveAndRefresh() }
         }
         opts += opt("Hidden apps") { hiddenAppsDialog() }
-        opts += opt("New wallpaper now") {
-            BingWallpaper.runNow(this)
-            toast("Getting today's Bing image…")
-        }
+        opts += opt("Wallpaper…") { wallpaperMenu() }
         opts += opt("Launcher settings") { startActivity(Intent(this, SettingsActivity::class.java)) }
         showPopup(touchRect(), null, opts)
     }
 
+    private fun wallpaperMenu() {
+        val which = if (profile == Prefs.INNER) "inner screen" else "cover screen"
+        showPopup(touchRect(), "Wallpaper for the $which", listOf(
+            opt("Daily Bing image") {
+                Prefs.sp(this).edit().putString("wp_source_$profile", "bing").apply()
+                loadBackground()
+            },
+            opt("Choose a photo…") {
+                val i = if (Build.VERSION.SDK_INT >= 33) {
+                    Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*")
+                } else {
+                    Intent(Intent.ACTION_GET_CONTENT).setType("image/*")
+                }
+                try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(i, REQ_PHOTO)
+                } catch (e: Exception) {
+                    toast("Couldn't open your photos")
+                }
+            },
+            opt("Get today's Bing image now") {
+                BingWallpaper.runNow(this)
+                toast("Getting today's Bing image…")
+            },
+        ))
+    }
+
     private fun drawerAppOptions(key: String, fromTray: Boolean): List<Pair<String, () -> Unit>> {
+        if (key.startsWith(Store.TRAY_FOLDER_PREFIX)) {
+            val id = key.removePrefix(Store.TRAY_FOLDER_PREFIX)
+            val f = drawer.trayFolders[id] ?: return emptyList()
+            return listOf(
+                opt("Open") { openTrayFolder(id) },
+                opt("Rename") { renameDialog(f.title) { f.title = it; saveDrawer() } },
+                opt("Ungroup") {
+                    val i = drawer.tray.indexOf(key)
+                    drawer.trayFolders.remove(id)
+                    if (i >= 0) {
+                        drawer.tray.removeAt(i)
+                        drawer.tray.addAll(i, f.apps.filter { !drawer.tray.contains(it) })
+                    }
+                    saveDrawer()
+                },
+                opt("Remove from tray") {
+                    drawer.trayFolders.remove(id)
+                    drawer.tray.remove(key)
+                    saveDrawer()
+                },
+            )
+        }
         if (key.startsWith(Store.FOLDER_PREFIX)) {
             val id = key.removePrefix(Store.FOLDER_PREFIX)
             val f = drawer.folders[id] ?: return emptyList()
@@ -1334,6 +1467,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             saveAndRefresh()
         }, onRename = {
             renameDialog(item.title ?: "Folder") { item.title = it; saveAndRefresh() }
+        })
+    }
+
+    override fun openTrayFolder(id: String) {
+        val f = drawer.trayFolders[id] ?: return
+        openFolderDialog(f.title, f.apps, onChange = { saveDrawer() }, onRename = {
+            renameDialog(f.title) { f.title = it; saveDrawer() }
         })
     }
 
@@ -1564,6 +1704,20 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun openClaude() {
         closeJarvis()
+        val link = Prefs.sp(this).getString("claude_link", "")?.trim().orEmpty()
+        if (link.startsWith("http")) {
+            val uri = Uri.parse(link)
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(CLAUDE_PKG))
+                return
+            } catch (_: Exception) {
+            }
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, uri))
+                return
+            } catch (_: Exception) {
+            }
+        }
         val i = packageManager.getLaunchIntentForPackage(CLAUDE_PKG)
         if (i != null) {
             startActivity(i)
@@ -1695,6 +1849,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         startDrag(v, if (fromTray) DragSrc.TRAY else DragSrc.DRAWER, null, key, -1)
         val title = if (key.startsWith(Store.FOLDER_PREFIX)) {
             drawer.folders[key.removePrefix(Store.FOLDER_PREFIX)]?.title
+        } else if (key.startsWith(Store.TRAY_FOLDER_PREFIX)) {
+            drawer.trayFolders[key.removePrefix(Store.TRAY_FOLDER_PREFIX)]?.title
         } else {
             repo.label(key)
         }
@@ -1713,5 +1869,6 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         private const val ZONE_IDLE = 0xE61A1E25.toInt()
         private const val ZONE_HOT = 0xF2E5484D.toInt()
         private const val CLAUDE_PKG = "com.anthropic.claude"
+        private const val REQ_PHOTO = 201
     }
 }

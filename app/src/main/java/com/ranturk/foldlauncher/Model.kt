@@ -63,9 +63,29 @@ object Store {
         val hidden: MutableSet<String>,
         val tray: MutableList<String>,
         val folders: MutableMap<String, DrawerFolder> = LinkedHashMap(),
+        val trayFolders: MutableMap<String, DrawerFolder> = LinkedHashMap(),
     )
 
     const val FOLDER_PREFIX = "folder:"
+    const val TRAY_FOLDER_PREFIX = "tfolder:"
+
+    private fun folderMap(o: JSONObject?): LinkedHashMap<String, DrawerFolder> {
+        val out = LinkedHashMap<String, DrawerFolder>()
+        if (o != null) for (id in o.keys()) {
+            val fo = o.getJSONObject(id)
+            out[id] = DrawerFolder(fo.optString("title", "Folder"), strings(fo.optJSONArray("apps")))
+        }
+        return out
+    }
+
+    private fun folderJson(m: Map<String, DrawerFolder>) = JSONObject().apply {
+        m.forEach { (id, f) ->
+            put(id, JSONObject().apply {
+                put("title", f.title)
+                put("apps", JSONArray().apply { f.apps.forEach { put(it) } })
+            })
+        }
+    }
 
     private fun file(c: Context, name: String) = File(c.filesDir, name)
 
@@ -121,18 +141,12 @@ object Store {
 
     fun loadDrawer(c: Context): DrawerData {
         val o = read(c, "drawer.json")
-        val folders = LinkedHashMap<String, DrawerFolder>()
-        o?.optJSONObject("folders")?.let { f ->
-            for (id in f.keys()) {
-                val fo = f.getJSONObject(id)
-                folders[id] = DrawerFolder(fo.optString("title", "Folder"), strings(fo.optJSONArray("apps")))
-            }
-        }
         return DrawerData(
             strings(o?.optJSONArray("order")),
             strings(o?.optJSONArray("hidden")).toMutableSet(),
             strings(o?.optJSONArray("tray")),
-            folders,
+            folderMap(o?.optJSONObject("folders")),
+            folderMap(o?.optJSONObject("trayFolders")),
         )
     }
 
@@ -141,14 +155,8 @@ object Store {
         o.put("order", JSONArray().apply { d.order.forEach { put(it) } })
         o.put("hidden", JSONArray().apply { d.hidden.forEach { put(it) } })
         o.put("tray", JSONArray().apply { d.tray.forEach { put(it) } })
-        o.put("folders", JSONObject().apply {
-            d.folders.forEach { (id, f) ->
-                put(id, JSONObject().apply {
-                    put("title", f.title)
-                    put("apps", JSONArray().apply { f.apps.forEach { put(it) } })
-                })
-            }
-        })
+        o.put("folders", folderJson(d.folders))
+        o.put("trayFolders", folderJson(d.trayFolders))
         write(c, "drawer.json", o)
     }
 }

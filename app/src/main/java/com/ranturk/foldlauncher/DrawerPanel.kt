@@ -51,6 +51,7 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
         fun onTrayEmptyLongPress()
         fun launch(key: String, v: View)
         fun openDrawerFolder(id: String)
+        fun openTrayFolder(id: String)
         fun bindBadge(v: IconView, keys: List<String>)
     }
 
@@ -309,7 +310,7 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
     fun refresh(d: Store.DrawerData) {
         data = d
         keys = orderedKeys(d)
-        val trayKeys = d.tray.filter { repo.apps.containsKey(it) }.take(trayCols * TRAY_ROWS)
+        val trayKeys = trayEntries(d)
         tray.removeAllViews()
         val trayRows = min(TRAY_ROWS, ceil(trayKeys.size / trayCols.toFloat()).toInt())
         tray.rows = max(1, trayRows)
@@ -325,8 +326,21 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
     private fun perPage() = max(1, cols * rows)
     private fun pageCount() = max(1, (keys.size + perPage() - 1) / perPage())
 
+    /** Favorites shown in the tray: app keys and "tfolder:<id>" tokens. */
+    fun trayEntries(d: Store.DrawerData): List<String> = d.tray.filter {
+        if (it.startsWith(Store.TRAY_FOLDER_PREFIX)) d.trayFolders.containsKey(it.removePrefix(Store.TRAY_FOLDER_PREFIX))
+        else repo.apps.containsKey(it)
+    }.take(trayCols * TRAY_ROWS)
+
     private fun icon(k: String, inTray: Boolean): IconView = IconView(context, true, iconSize).apply {
-        if (k.startsWith(Store.FOLDER_PREFIX)) {
+        if (k.startsWith(Store.TRAY_FOLDER_PREFIX)) {
+            val id = k.removePrefix(Store.TRAY_FOLDER_PREFIX)
+            val f = data.trayFolders[id]
+            val apps = f?.apps ?: emptyList()
+            bind(FolderIconDrawable(apps.take(4).mapNotNull { repo.icon(it) }), f?.title ?: "Folder")
+            setOnClickListener { host.openTrayFolder(id) }
+            host.bindBadge(this, apps)
+        } else if (k.startsWith(Store.FOLDER_PREFIX)) {
             val id = k.removePrefix(Store.FOLDER_PREFIX)
             val f = data.folders[id]
             val apps = f?.apps ?: emptyList()
@@ -420,6 +434,31 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
 
     fun clearHover() {
         currentPageLayout()?.clearHighlight()
+        tray.clearHighlight()
+    }
+
+    /** Where a dragged favorite would land in the tray: (index, merge into the one there?). */
+    fun trayHoverAt(x: Float, y: Float): Pair<Int, Boolean>? {
+        val loc = IntArray(2)
+        tray.getLocationInWindow(loc)
+        val cw = tray.cellW
+        val ch = tray.cellH
+        if (cw == 0 || ch == 0) return null
+        val lx = x - loc[0] - tray.originX
+        val ly = y - loc[1]
+        if (lx < 0 || ly < 0 || lx >= cw * trayCols || ly >= ch * tray.rows) {
+            tray.clearHighlight()
+            return null
+        }
+        val count = trayEntries(data).size
+        val cx = (lx / cw).toInt()
+        val cy = (ly / ch).toInt()
+        val idx = cy * trayCols + cx
+        val fx = (lx - cx * cw) / cw
+        val fy = (ly - cy * ch) / ch
+        val merge = idx < count && fx in 0.22f..0.78f && fy in 0.1f..0.7f
+        tray.setHighlight(cx, cy, 1, 1, if (merge) CellLayout.HL_FOLDER else CellLayout.HL_INSERT)
+        return Pair(min(idx, count), merge)
     }
 
     fun flipPage(dir: Int) {

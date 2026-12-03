@@ -93,11 +93,25 @@ class SpotifyCard(ctx: Context) : LinearLayout(ctx) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        connect()
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        if (isVisible && (!allowed || controller == null)) connect()
+    }
+
+    /** (Re)connect to media sessions; works as soon as notification access is turned on. */
+    private fun connect() {
+        try {
+            sessions?.removeOnActiveSessionsChangedListener(sessionsListener)
+        } catch (_: Exception) {
+        }
         try {
             sessions?.addOnActiveSessionsChangedListener(sessionsListener, listenerComponent, main)
-            pick(sessions?.getActiveSessions(listenerComponent))
             allowed = true
-        } catch (e: SecurityException) {
+            pick(sessions?.getActiveSessions(listenerComponent))
+        } catch (e: Exception) {
             allowed = false
             render()
         }
@@ -139,6 +153,7 @@ class SpotifyCard(ctx: Context) : LinearLayout(ctx) {
     }
 
     private fun openPlayer() {
+        if (!allowed) connect()
         if (!allowed) {
             open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
             return

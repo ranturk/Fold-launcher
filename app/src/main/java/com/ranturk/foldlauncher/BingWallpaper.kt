@@ -24,12 +24,26 @@ import kotlin.math.min
 object BingWallpaper {
     const val API = "https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=2&mkt=en-US"
 
-    fun file(c: Context, idx: Int) = File(c.filesDir, "bing_$idx.jpg")
+    fun file(c: Context, idx: Int, portrait: Boolean = false) =
+        File(c.filesDir, if (portrait) "bing_${idx}_p.jpg" else "bing_$idx.jpg")
 
-    /** Today's image for the inner screen; the cover screen can use yesterday's if that setting is on. */
+    fun customFile(c: Context, profile: String) = File(c.filesDir, "custom_$profile.jpg")
+
+    /**
+     * The wallpaper for a screen: your own photo if you picked one; otherwise Bing's image.
+     * The tall cover screen gets Bing's portrait version so it isn't cut down to a sliver.
+     */
     fun fileFor(c: Context, profile: String): File? {
+        if (Prefs.sp(c).getString("wp_source_$profile", "bing") == "photo") {
+            customFile(c, profile).takeIf { it.exists() }?.let { return it }
+        }
         val idx = if (profile == Prefs.COVER && Prefs.bool(c, "bing_different", false)) 1 else 0
-        return file(c, idx).takeIf { it.exists() } ?: file(c, 0).takeIf { it.exists() }
+        val options = if (profile == Prefs.COVER) {
+            listOf(file(c, idx, true), file(c, idx), file(c, 0, true), file(c, 0))
+        } else {
+            listOf(file(c, idx), file(c, 0))
+        }
+        return options.firstOrNull { it.exists() }
     }
 
     private fun constraints() = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
@@ -75,10 +89,15 @@ class BingWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
                     listOf("https://www.bing.com${base}_UHD.jpg", "https://www.bing.com${base}_1920x1080.jpg"),
                     BingWallpaper.file(c, i),
                 )
+                try {
+                    download(listOf("https://www.bing.com${base}_1080x1920.jpg"), BingWallpaper.file(c, i, true))
+                } catch (_: IOException) {
+                }
             }
             if (Prefs.bool(c, "bing_lock", true)) {
                 try {
-                    FileInputStream(BingWallpaper.file(c, 0)).use {
+                    val lock = BingWallpaper.file(c, 0, true).takeIf { it.exists() } ?: BingWallpaper.file(c, 0)
+                    FileInputStream(lock).use {
                         WallpaperManager.getInstance(c).setStream(it, null, true, WallpaperManager.FLAG_LOCK)
                     }
                 } catch (_: Exception) {
