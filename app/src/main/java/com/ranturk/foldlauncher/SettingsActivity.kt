@@ -88,6 +88,10 @@ class SettingsFragment : PreferenceFragmentCompat() {
             }
         }
         findPreference<Preference>("version")?.summary = "Build ${BuildConfig.VERSION_CODE}"
+        findPreference<Preference>("wp_daily_source")?.setOnPreferenceChangeListener { _, _ ->
+            view?.post { BingWallpaper.runNow(requireContext()) }
+            true
+        }
         findPreference<Preference>("bing_enabled")?.setOnPreferenceChangeListener { _, _ ->
             view?.post { BingWallpaper.schedule(requireContext()) }
             true

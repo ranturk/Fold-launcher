@@ -10,4 +10,6 @@
     <string-array name="no_packs_values"><item></item></string-array>
     <string-array name="orb_actions"><item>Jarvis chat</item><item>Claude app</item></string-array>
     <string-array name="orb_action_values"><item>jarvis</item><item>claude</item></string-array>
+    <string-array name="wp_sources"><item>Bing</item><item>Wikimedia picture of the day</item><item>NASA astronomy picture of the day</item></string-array>
+    <string-array name="wp_source_values"><item>bing</item><item>wikimedia</item><item>nasa</item></string-array>
 </resources>

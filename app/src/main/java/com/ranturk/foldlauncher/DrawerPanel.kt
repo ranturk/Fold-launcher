@@ -52,6 +52,7 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
         fun launch(key: String, v: View)
         fun openDrawerFolder(id: String)
         fun openTrayFolder(id: String)
+        fun openMediaPlayer(provider: () -> android.media.session.MediaController?)
         fun bindBadge(v: IconView, keys: List<String>)
     }
 
@@ -153,7 +154,9 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
             setPadding(ctx.dp(12), ctx.dp(4), ctx.dp(12), ctx.dp(12))
         }
         torchIcon = quickButton(quick, R.drawable.ic_flash, "Flashlight") { toggleTorch() }
-        quick.addView(SpotifyCard(ctx), LinearLayout.LayoutParams(0, WRAP, 2.8f).apply {
+        val card = SpotifyCard(ctx)
+        card.onExpand = { host.openMediaPlayer { card.controller } }
+        quick.addView(card, LinearLayout.LayoutParams(0, WRAP, 2.8f).apply {
             marginStart = ctx.dp(6)
             marginEnd = ctx.dp(6)
         })
@@ -510,6 +513,15 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
     }
 
     fun close() { if (isOpen()) animateTo(height.toFloat()) }
+
+    fun openTray() {
+        anim?.cancel()
+        if (!isOpen()) translationY = height.toFloat()
+        visibility = VISIBLE
+        animateTo(trayOffset())
+    }
+
+    fun trayCapacity() = trayCols * TRAY_ROWS
 
     fun startDrag() {
         anim?.cancel()

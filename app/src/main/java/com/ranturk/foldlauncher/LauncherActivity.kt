@@ -9,6 +9,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -16,6 +17,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.media.session.MediaController
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -62,7 +64,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     SharedPreferences.OnSharedPreferenceChangeListener {
 
     private enum class Source { HOME, DOCK }
-    private enum class DragSrc { HOME, DOCK, DRAWER, TRAY }
+    private enum class DragSrc { HOME, DOCK, DRAWER, TRAY, FOLDER }
+
+    /** An open folder's app list, and what to do after it changes. */
+    private class FolderRef(val apps: MutableList<String>, val inDrawer: Boolean, val onChange: () -> Unit)
 
     private sealed class DropTarget {
         object Remove : DropTarget()
@@ -84,9 +89,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val srcIndex: Int,
         val startX: Float,
         val startY: Float,
+        val folder: FolderRef? = null,
     ) {
         var moved = false
         var homeMode = false
+        var trayByDwell = false
         var target: DropTarget? = null
     }
 
@@ -122,6 +129,21 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private val handler = Handler(Looper.getMainLooper())
     private var flipDir = 0
     private val flipRunnable = Runnable { doFlip() }
+    private var trayOpenPending = false
+    private val trayOpenRunnable = Runnable {
+        trayOpenPending = false
+        val d = drag
+        if (d != null && !panel.isOpen()) {
+            d.trayByDwell = true
+            clearTargets()
+            d.target = null
+            panel.openTray()
+        }
+    }
+    private var folderOverlay: View? = null
+    private var mediaSheet: MediaSheet? = null
+    private var wallpaperBmp: Bitmap? = null
+    private var navBottom = 0
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var orb: OrbView? = null
@@ -227,6 +249,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private fun handleBack() {
         when {
             popup?.isShowing == true -> popup?.dismiss()
+            mediaSheet != null -> closeMediaSheet()
+            folderOverlay != null -> closeFolderOverlay()
             jarvis != null -> closeJarvis()
             resizeFrame != null -> dismissResize()
             panel.isOpen() -> panel.close()
@@ -236,6 +260,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     /** Close popups, resize handles and any drag in progress. */
     private fun cancelTransient() {
         popup?.dismiss()
+        closeFolderOverlay()
         closeJarvis()
         dismissResize()
         endDrag()
@@ -356,6 +381,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun applyInsets(top: Int, bottom: Int) {
         topInset = top
+        navBottom = bottom
+        mediaSheet?.applyInsets(top, bottom)
         (dock.layoutParams as FrameLayout.LayoutParams).height = dockH + bottom
         dock.setPadding(dp(8), 0, dp(8), bottom)
         (dots.layoutParams as FrameLayout.LayoutParams).bottomMargin = dockH + bottom
@@ -689,7 +716,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     override fun isItemDragging() = drag != null
 
-    private fun startDrag(v: View, src: DragSrc, item: Item?, key: String?, srcIndex: Int) {
+    private fun startDrag(v: View, src: DragSrc, item: Item?, key: String?, srcIndex: Int, folder: FolderRef? = null) {
         if (drag != null || resizeFrame != null) return
         val bmp = try {
             v.drawToBitmap()
@@ -709,7 +736,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         iv.y = loc[1].toFloat()
         val x = root.lastX
         val y = root.lastY
-        drag = Drag(src, item, key, v, iv, x - loc[0], y - loc[1], srcIndex, x, y)
+        drag = Drag(src, item, key, v, iv, x - loc[0], y - loc[1], srcIndex, x, y, folder)
         v.alpha = 0.25f
     }
 
@@ -723,6 +750,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun dragType(d: Drag): String = when (d.src) {
         DragSrc.HOME, DragSrc.DOCK -> d.item?.type ?: Item.APP
+        DragSrc.FOLDER -> Item.APP
         else -> if (d.key?.startsWith(Store.FOLDER_PREFIX) == true || d.key?.startsWith(Store.TRAY_FOLDER_PREFIX) == true) {
             Item.FOLDER
         } else {
@@ -735,30 +763,25 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         else -> d.key
     }
 
+    private fun trayShowing() = panel.isOpen() && !panel.isFull()
+
     private fun dragMove(x: Float, y: Float) {
         val d = drag ?: return
         if (!d.moved) {
             if (hypot(x - d.startX, y - d.startY) < slop) return
             d.moved = true
             popup?.dismiss()
+            if (d.src == DragSrc.FOLDER) {
+                closeFolderOverlay()
+                if (d.folder?.inDrawer == true) {
+                    d.homeMode = true
+                    panel.close()
+                }
+            }
             showDropZone(d)
         }
         d.float.x = x - d.offX
         d.float.y = y - d.offY
-
-        if (d.src == DragSrc.TRAY && !d.homeMode) {
-            if (y < panel.translationY) {
-                // Dragged up out of the tray: place it on the home screen instead.
-                d.homeMode = true
-                panel.clearHover()
-                panel.close()
-                d.target = null
-                return
-            }
-            clearTargets()
-            d.target = panel.trayHoverAt(x, y)?.let { DropTarget.Tray(it.first, it.second) }
-            return
-        }
 
         if (d.src == DragSrc.DRAWER && !d.homeMode) {
             if (y < panel.gridTop()) {
@@ -774,9 +797,17 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             return
         }
 
+        val trayMode = trayShowing() && (d.src == DragSrc.TRAY || d.trayByDwell ||
+            (d.src == DragSrc.FOLDER && d.folder?.inDrawer == false))
+        if (trayMode) {
+            trayModeHover(d, x, y)
+            return
+        }
+
         if (dropZone.visibility == View.VISIBLE && y < dropZone.bottom + dp(16)) {
             clearTargets()
             scheduleFlip(0)
+            cancelTrayOpen()
             setZoneHot(true)
             d.target = DropTarget.Remove
             return
@@ -785,17 +816,41 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         homeHover(d, x, y)
     }
 
+    /** While the tray is open: drop into the tray, onto the raised dock, or drag above it to go home. */
+    private fun trayModeHover(d: Drag, x: Float, y: Float) {
+        clearTargets()
+        d.target = null
+        scheduleFlip(0)
+        cancelTrayOpen()
+        setZoneHot(false)
+        if (y < panel.translationY) {
+            d.trayByDwell = false
+            panel.close()
+            return
+        }
+        if (d.item?.type == Item.WIDGET) return
+        val dr = viewRect(dock)
+        if (y >= dr.top && y < dr.bottom) {
+            dockSlotHover(d, x)
+            return
+        }
+        d.target = panel.trayHoverAt(x, y)?.let { DropTarget.Tray(it.first, it.second) }
+    }
+
     private fun showDropZone(d: Drag) {
         when (d.src) {
-            DragSrc.HOME, DragSrc.DOCK -> {
+            DragSrc.HOME, DragSrc.DOCK, DragSrc.TRAY -> {
                 dropZone.text = "✕   Remove"
+                dropZone.visibility = View.VISIBLE
+            }
+            DragSrc.FOLDER -> {
+                dropZone.text = "✕   Remove from folder"
                 dropZone.visibility = View.VISIBLE
             }
             DragSrc.DRAWER -> {
                 dropZone.text = "Drag up here to add to home screen"
                 dropZone.visibility = View.VISIBLE
             }
-            DragSrc.TRAY -> dropZone.visibility = View.GONE
         }
         setZoneHot(false)
     }
@@ -816,6 +871,34 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         setStroke(dp(2), 0xCC5EEBFF.toInt())
     }
 
+    private fun dockSlotHover(d: Drag, x: Float) {
+        if (d.item?.type == Item.WIDGET) return
+        val slot = dockSlots.indexOfFirst { v ->
+            val r = viewRect(v)
+            x >= r.left && x < r.right
+        }
+        if (slot < 0) return
+        val occ = home.dock.getOrNull(slot)
+        if (occ != null && occ === d.item) return
+        val ok = occ == null || (dragType(d) == Item.APP && (occ.type == Item.APP || occ.type == Item.FOLDER))
+        if (ok) {
+            dockSlots[slot].background = highlightBg()
+            d.target = DropTarget.Dock(slot)
+        }
+    }
+
+    private fun scheduleTrayOpen() {
+        if (trayOpenPending || panel.isOpen()) return
+        trayOpenPending = true
+        handler.postDelayed(trayOpenRunnable, 700)
+    }
+
+    private fun cancelTrayOpen() {
+        if (!trayOpenPending) return
+        trayOpenPending = false
+        handler.removeCallbacks(trayOpenRunnable)
+    }
+
     private fun homeHover(d: Drag, x: Float, y: Float) {
         clearTargets()
         d.target = null
@@ -824,22 +907,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         dock.getLocationInWindow(dl)
 
         if (y >= dl[1]) {
+            // Over the dock. Hold here a moment and the tray opens so you can drop into it.
             scheduleFlip(0)
-            if (d.item?.type == Item.WIDGET) return
-            val slot = dockSlots.indexOfFirst { v ->
-                val r = viewRect(v)
-                x >= r.left && x < r.right
-            }
-            if (slot < 0) return
-            val occ = home.dock.getOrNull(slot)
-            if (occ != null && occ === d.item) return
-            val ok = occ == null || (draggedIsApp && (occ.type == Item.APP || occ.type == Item.FOLDER))
-            if (ok) {
-                dockSlots[slot].background = highlightBg()
-                d.target = DropTarget.Dock(slot)
-            }
+            if (d.item?.type != Item.WIDGET) scheduleTrayOpen()
+            dockSlotHover(d, x)
             return
         }
+        cancelTrayOpen()
 
         val edge = dp(28)
         scheduleFlip(
@@ -928,6 +1002,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun itemForDrop(d: Drag): Item? = when (d.src) {
         DragSrc.HOME, DragSrc.DOCK -> d.item
+        DragSrc.FOLDER -> d.key?.let { Item.app(it) }
         else -> {
             val key = d.key
             if (key == null) {
@@ -946,11 +1021,23 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
     }
 
+    /** Take the dragged thing out of where it came from (drawer apps are copied, not moved). */
     private fun removeFromSource(d: Drag) {
         when (d.src) {
             DragSrc.HOME -> home.pages.forEach { p -> p.removeAll { it === d.item } }
             DragSrc.DOCK -> if (home.dock.getOrNull(d.srcIndex) === d.item) home.dock[d.srcIndex] = null
-            else -> {}
+            DragSrc.TRAY -> {
+                val k = d.key ?: return
+                drawer.tray.remove(k)
+                if (k.startsWith(Store.TRAY_FOLDER_PREFIX)) drawer.trayFolders.remove(k.removePrefix(Store.TRAY_FOLDER_PREFIX))
+            }
+            DragSrc.FOLDER -> {
+                val k = d.key ?: return
+                val f = d.folder ?: return
+                f.apps.remove(k)
+                f.onChange()
+            }
+            DragSrc.DRAWER -> {}
         }
     }
 
@@ -1002,11 +1089,34 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             is DropTarget.Drawer -> drawerDrop(d, t)
             is DropTarget.Tray -> trayDrop(d, t)
         }
+        if (d.src == DragSrc.TRAY && t !is DropTarget.Tray) saveDrawer()
     }
 
+    /** Drop into the tray: reorder, make a folder, or bring something in from home, the dock, the drawer or a folder. */
     private fun trayDrop(d: Drag, t: DropTarget.Tray) {
-        val e = d.key ?: return
         val list = panel.trayEntries(drawer).toMutableList()
+        val appKey = dragAppKey(d)
+        val existing: String? = when {
+            d.src == DragSrc.TRAY -> d.key
+            appKey != null && list.contains(appKey) -> appKey
+            else -> null
+        }
+        if (existing == null && !t.merge && list.size >= panel.trayCapacity()) {
+            toast("The tray is full")
+            return
+        }
+        val e: String = existing ?: appKey ?: run {
+            // A folder from home, the dock or the drawer becomes a tray folder.
+            val src: Pair<String, List<String>> = when (d.src) {
+                DragSrc.HOME, DragSrc.DOCK -> d.item?.takeIf { it.type == Item.FOLDER }?.let { (it.title ?: "Folder") to it.apps.toList() }
+                DragSrc.DRAWER -> d.key?.takeIf { it.startsWith(Store.FOLDER_PREFIX) }
+                    ?.let { drawer.folders[it.removePrefix(Store.FOLDER_PREFIX)] }?.let { it.title to it.apps.toList() }
+                else -> null
+            } ?: return
+            val id = System.currentTimeMillis().toString(36)
+            drawer.trayFolders[id] = Store.DrawerFolder(src.first, src.second.toMutableList())
+            Store.TRAY_FOLDER_PREFIX + id
+        }
         if (t.merge && !e.startsWith(Store.TRAY_FOLDER_PREFIX)) {
             val target = list.getOrNull(t.index) ?: return
             if (target == e) return
@@ -1014,7 +1124,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 drawer.trayFolders[target.removePrefix(Store.TRAY_FOLDER_PREFIX)]?.apps?.let { if (!it.contains(e)) it.add(e) }
                 list.remove(e)
             } else {
-                val id = System.currentTimeMillis().toString(36)
+                val id = System.currentTimeMillis().toString(36) + "m"
                 drawer.trayFolders[id] = Store.DrawerFolder("Folder", mutableListOf(target, e))
                 val ti = list.indexOf(target)
                 if (ti >= 0) list[ti] = Store.TRAY_FOLDER_PREFIX + id
@@ -1022,14 +1132,19 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             }
         } else {
             val from = list.indexOf(e)
-            if (from < 0) return
             var to = t.index
-            list.removeAt(from)
-            if (from < to) to--
+            if (from >= 0) {
+                list.removeAt(from)
+                if (from < to) to--
+            }
             list.add(to.coerceIn(0, list.size), e)
         }
         drawer.tray.clear()
         drawer.tray.addAll(list)
+        if (d.src == DragSrc.HOME || d.src == DragSrc.DOCK || d.src == DragSrc.FOLDER) {
+            removeFromSource(d)
+            saveAndRefresh()
+        }
         saveDrawer()
     }
 
@@ -1072,6 +1187,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         drag = null
         handler.removeCallbacks(flipRunnable)
         flipDir = 0
+        cancelTrayOpen()
         root.removeView(d.float)
         d.view.alpha = 1f
         clearTargets()
@@ -1372,7 +1488,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private fun wallpaperMenu() {
         val which = if (profile == Prefs.INNER) "inner screen" else "cover screen"
         showPopup(touchRect(), "Wallpaper for the $which", listOf(
-            opt("Daily Bing image") {
+            opt("Daily wallpaper") {
                 Prefs.sp(this).edit().putString("wp_source_$profile", "bing").apply()
                 loadBackground()
             },
@@ -1389,9 +1505,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     toast("Couldn't open your photos")
                 }
             },
-            opt("Get today's Bing image now") {
+            opt("Get today's wallpaper now") {
                 BingWallpaper.runNow(this)
-                toast("Getting today's Bing image…")
+                toast("Getting today's wallpaper…")
             },
         ))
     }
@@ -1462,7 +1578,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     // ---------------------------------------------------------------- folders
 
     private fun openHomeFolder(item: Item) {
-        openFolderDialog(item.title ?: "Folder", item.apps, onChange = {
+        openFolderDialog(item.title ?: "Folder", FolderRef(item.apps, false) {
             fixFolder(item)
             saveAndRefresh()
         }, onRename = {
@@ -1472,36 +1588,66 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     override fun openTrayFolder(id: String) {
         val f = drawer.trayFolders[id] ?: return
-        openFolderDialog(f.title, f.apps, onChange = { saveDrawer() }, onRename = {
+        openFolderDialog(f.title, FolderRef(f.apps, false) { saveDrawer() }, onRename = {
             renameDialog(f.title) { f.title = it; saveDrawer() }
         })
     }
 
     override fun openDrawerFolder(id: String) {
         val f = drawer.folders[id] ?: return
-        openFolderDialog(f.title, f.apps, onChange = { saveDrawer() }, onRename = {
+        openFolderDialog(f.title, FolderRef(f.apps, true) { saveDrawer() }, onRename = {
             renameDialog(f.title) { f.title = it; saveDrawer() }
         })
     }
 
-    private fun openFolderDialog(title: String, apps: MutableList<String>, onChange: () -> Unit, onRename: () -> Unit) {
+    private fun openFolderDialog(title: String, ref: FolderRef, onRename: () -> Unit) {
+        closeFolderOverlay()
+        popup?.dismiss()
         val fcols = 4
-        val keys = apps.filter { repo.apps.containsKey(it) }
-        val frows = max(1, (keys.size + fcols - 1) / fcols)
+        val keys = ref.apps.filter { repo.apps.containsKey(it) }
+        val frows = max(1, ceil(keys.size / fcols.toFloat()).toInt())
         val cellH = iconSize + dp(32)
+
+        val scrim = FrameLayout(this).apply {
+            setBackgroundColor(0x80000000.toInt())
+            isClickable = true
+            setOnClickListener { closeFolderOverlay() }
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(0xF21A1E25.toInt(), dp(28).toFloat())
+            elevation = dp(16).toFloat()
+            setPadding(dp(12), dp(18), dp(12), dp(16))
+            isClickable = true
+        }
+        card.addView(TextView(this).apply {
+            text = title
+            textSize = 20f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(12))
+            setOnClickListener {
+                closeFolderOverlay()
+                onRename()
+            }
+        }, LinearLayout.LayoutParams(MATCH, WRAP))
+
         val grid = CellLayout(this, fcols, frows)
-        var dialog: AlertDialog? = null
         keys.forEachIndexed { i, key ->
             val iv = IconView(this, true, iconSize)
             iv.bind(repo.icon(key), repo.label(key))
             Badges.bind(iv, listOf(key))
-            iv.setOnClickListener { dialog?.dismiss(); repo.launch(key, it) }
+            iv.setOnClickListener {
+                closeFolderOverlay()
+                repo.launch(key, it)
+            }
             iv.setOnLongClickListener {
-                menu(repo.label(key), listOf(
+                startDrag(it, DragSrc.FOLDER, null, key, -1, ref)
+                showPopup(viewRect(it), repo.label(key), listOf(
                     opt("Remove from folder") {
-                        dialog?.dismiss()
-                        apps.remove(key)
-                        onChange()
+                        closeFolderOverlay()
+                        ref.apps.remove(key)
+                        ref.onChange()
                     },
                     opt("App info") { repo.appInfo(key) },
                 ))
@@ -1509,19 +1655,63 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             }
             grid.addCell(iv, i % fcols, i / fcols, 1, 1)
         }
-        val frame = FrameLayout(this)
-        frame.setPadding(dp(8), dp(8), dp(8), dp(8))
-        frame.addView(grid, FrameLayout.LayoutParams(MATCH, cellH * frows))
-        val scroll = ScrollView(this)
-        scroll.addView(frame)
-        dialog = AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(scroll)
-            .setNeutralButton("Rename") { _, _ -> onRename() }
-            .setPositiveButton("Add app") { _, _ ->
-                pickApp { k -> if (!apps.contains(k)) apps.add(k); onChange() }
+        val maxGrid = (root.height * 0.55f).toInt()
+        if (cellH * frows > maxGrid) {
+            val sv = ScrollView(this)
+            sv.addView(grid, FrameLayout.LayoutParams(MATCH, cellH * frows))
+            card.addView(sv, LinearLayout.LayoutParams(MATCH, maxGrid))
+        } else {
+            card.addView(grid, LinearLayout.LayoutParams(MATCH, cellH * frows))
+        }
+        card.addView(TextView(this).apply {
+            text = "+  Add app"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = rounded(0x26FFFFFF, dp(20).toFloat())
+            setPadding(0, dp(10), 0, dp(10))
+            setOnClickListener {
+                closeFolderOverlay()
+                pickApp { k ->
+                    if (!ref.apps.contains(k)) ref.apps.add(k)
+                    ref.onChange()
+                }
             }
-            .show()
+        }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) })
+
+        val w = min(root.width - dp(32), dp(440))
+        scrim.addView(card, FrameLayout.LayoutParams(w, WRAP, Gravity.CENTER))
+        root.addView(scrim, FrameLayout.LayoutParams(MATCH, MATCH))
+        folderOverlay = scrim
+        card.scaleX = 0.92f
+        card.scaleY = 0.92f
+        card.alpha = 0f
+        card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(180).start()
+    }
+
+    private fun closeFolderOverlay() {
+        val f = folderOverlay ?: return
+        folderOverlay = null
+        root.removeView(f)
+    }
+
+    // ---------------------------------------------------------------- media player
+
+    override fun openMediaPlayer(provider: () -> MediaController?) {
+        closeMediaSheet()
+        val s = MediaSheet(this, provider, wallpaperBmp) { closeMediaSheet() }
+        s.applyInsets(topInset, navBottom)
+        root.addView(s, FrameLayout.LayoutParams(MATCH, MATCH))
+        mediaSheet = s
+        s.alpha = 0f
+        s.translationY = dp(60).toFloat()
+        s.animate().alpha(1f).translationY(0f).setDuration(220).start()
+    }
+
+    private fun closeMediaSheet() {
+        val s = mediaSheet ?: return
+        mediaSheet = null
+        root.removeView(s)
     }
 
     private fun renameDialog(current: String, onSave: (String) -> Unit) {
@@ -1678,6 +1868,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private fun loadBackground() {
         val f = if (Prefs.bool(this, "bing_enabled", true)) BingWallpaper.fileFor(this, profile) else null
         if (f == null) {
+            wallpaperBmp = null
             bg.setBitmap(null)
             panel.setWallpaper(null)
             return
@@ -1687,6 +1878,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             val bmp = decodeSampled(f, target)
             runOnUiThread {
                 if (!isDestroyed) {
+                    wallpaperBmp = bmp
                     bg.setBitmap(bmp)
                     panel.setWallpaper(bmp)
                 }
@@ -1805,9 +1997,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     // ---------------------------------------------------------------- GestureFrame.Callback
 
     override fun canIntercept() =
-        !panel.isOpen() && pager.currentItem != 0 && resizeFrame == null && drag == null && jarvis == null
+        !panel.isOpen() && pager.currentItem != 0 && resizeFrame == null && drag == null && jarvis == null &&
+            folderOverlay == null && mediaSheet == null
 
     override fun onOutsideTap(y: Float): Boolean {
+        if (folderOverlay != null || mediaSheet != null) return false
         val j = jarvis
         if (j != null) {
             val r = viewRect(j)

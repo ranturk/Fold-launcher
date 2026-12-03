@@ -24,8 +24,12 @@ class SpotifyCard(ctx: Context) : LinearLayout(ctx) {
     private val main = Handler(Looper.getMainLooper())
     private val sessions = ctx.getSystemService(MediaSessionManager::class.java)
     private val listenerComponent = ComponentName(ctx, BadgeService::class.java)
-    private var controller: MediaController? = null
+    var controller: MediaController? = null
+        private set
     private var allowed = true
+
+    /** Set by the tray: open the big player instead of the Spotify app. */
+    var onExpand: (() -> Unit)? = null
 
     private val art = ImageView(ctx)
     private val title = TextView(ctx)
@@ -48,7 +52,11 @@ class SpotifyCard(ctx: Context) : LinearLayout(ctx) {
         background = rounded(0x1FFFFFFF, dp(18).toFloat())
         setPadding(dp(8), dp(8), dp(6), dp(8))
         isClickable = true
-        setOnClickListener { openPlayer() }
+        setOnClickListener {
+            if (!allowed) connect()
+            val expand = onExpand
+            if (allowed && expand != null) expand() else openPlayer()
+        }
 
         art.scaleType = ImageView.ScaleType.CENTER_CROP
         art.background = rounded(0xFF1DB954.toInt(), dp(10).toFloat())

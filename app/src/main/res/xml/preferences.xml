@@ -109,11 +109,18 @@
     </PreferenceCategory>
 
     <PreferenceCategory app:title="Wallpaper">
-        <SwitchPreferenceCompat app:defaultValue="true" app:key="bing_enabled" app:title="Daily Bing wallpaper" />
+        <SwitchPreferenceCompat app:defaultValue="true" app:key="bing_enabled" app:title="Daily wallpaper" />
+        <ListPreference
+            app:defaultValue="bing"
+            app:entries="@array/wp_sources"
+            app:entryValues="@array/wp_source_values"
+            app:key="wp_daily_source"
+            app:title="Daily wallpaper source"
+            app:useSimpleSummaryProvider="true" />
         <SwitchPreferenceCompat app:defaultValue="true" app:key="bing_lock" app:title="Also use it on the lock screen" />
         <SwitchPreferenceCompat app:defaultValue="false" app:key="bing_different"
-            app:summary="Uses yesterday's Bing image on the cover screen" app:title="Different image on cover screen" />
-        <Preference app:key="refresh_wallpaper" app:title="Get today's image now" />
+            app:summary="Bing only: uses yesterday's image on the cover screen" app:title="Different image on cover screen" />
+        <Preference app:key="refresh_wallpaper" app:title="Get today's wallpaper now" />
     </PreferenceCategory>
 
     <PreferenceCategory app:title="Updates">

@@ -75,25 +75,15 @@ object BingWallpaper {
 class BingWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
     override fun doWork(): Result {
         val c = applicationContext
+        val sp = Prefs.sp(c)
+        val force = inputData.getBoolean("force", false)
+        val source = sp.getString("wp_daily_source", "bing") ?: "bing"
         return try {
-            val images = JSONObject(get(BingWallpaper.API)).getJSONArray("images")
-            val sp = Prefs.sp(c)
-            val date = images.getJSONObject(0).optString("startdate")
-            val force = inputData.getBoolean("force", false)
-            if (!force && date == sp.getString("bing_date", null) && BingWallpaper.file(c, 0).exists()) {
-                return Result.success()
-            }
-            for (i in 0 until min(2, images.length())) {
-                val base = images.getJSONObject(i).getString("urlbase")
-                download(
-                    listOf("https://www.bing.com${base}_UHD.jpg", "https://www.bing.com${base}_1920x1080.jpg"),
-                    BingWallpaper.file(c, i),
-                )
-                try {
-                    download(listOf("https://www.bing.com${base}_1080x1920.jpg"), BingWallpaper.file(c, i, true))
-                } catch (_: IOException) {
-                }
-            }
+            val key = when (source) {
+                "wikimedia" -> fetchWikimedia(c, force)
+                "nasa" -> fetchNasa(c, force) ?: fetchBing(c, force)
+                else -> fetchBing(c, force)
+            } ?: return Result.success()
             if (Prefs.bool(c, "bing_lock", true)) {
                 try {
                     val lock = BingWallpaper.file(c, 0, true).takeIf { it.exists() } ?: BingWallpaper.file(c, 0)
@@ -103,7 +93,7 @@ class BingWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
                 } catch (_: Exception) {
                 }
             }
-            sp.edit().putString("bing_date", date).putLong("bing_updated", System.currentTimeMillis()).apply()
+            sp.edit().putString("wp_key", key).putLong("bing_updated", System.currentTimeMillis()).apply()
             Result.success()
         } catch (e: IOException) {
             Result.retry()
@@ -112,10 +102,69 @@ class BingWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
         }
     }
 
+    private fun today() = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
+
+    private fun unchanged(c: Context, key: String, force: Boolean) =
+        !force && key == Prefs.sp(c).getString("wp_key", null) && BingWallpaper.file(c, 0).exists()
+
+    /** One image for every screen (no portrait version): clear the old portrait and "yesterday" copies. */
+    private fun singleImage(c: Context) {
+        BingWallpaper.file(c, 0, true).delete()
+        BingWallpaper.file(c, 1).delete()
+        BingWallpaper.file(c, 1, true).delete()
+    }
+
+    /** Returns the new image's key, or null if today's image is already saved. */
+    private fun fetchBing(c: Context, force: Boolean): String? {
+        val images = JSONObject(get(BingWallpaper.API)).getJSONArray("images")
+        val key = "bing-" + images.getJSONObject(0).optString("startdate")
+        if (unchanged(c, key, force)) return null
+        for (i in 0 until min(2, images.length())) {
+            val base = images.getJSONObject(i).getString("urlbase")
+            download(
+                listOf("https://www.bing.com${base}_UHD.jpg", "https://www.bing.com${base}_1920x1080.jpg"),
+                BingWallpaper.file(c, i),
+            )
+            try {
+                download(listOf("https://www.bing.com${base}_1080x1920.jpg"), BingWallpaper.file(c, i, true))
+            } catch (_: IOException) {
+            }
+        }
+        return key
+    }
+
+    /** Wikimedia Commons picture of the day. */
+    private fun fetchWikimedia(c: Context, force: Boolean): String? {
+        val d = today()
+        val key = "wiki-$d"
+        if (unchanged(c, key, force)) return null
+        val url = "https://api.wikimedia.org/feed/v1/wikipedia/en/featured/${d.substring(0, 4)}/${d.substring(4, 6)}/${d.substring(6)}"
+        val img = JSONObject(get(url)).optJSONObject("image") ?: throw IOException("No picture today")
+        val original = img.optJSONObject("image")?.optString("source").orEmpty()
+        val thumb = img.optJSONObject("thumbnail")?.optString("source").orEmpty()
+        val big = if (thumb.contains("px-")) thumb.replace(Regex("/\\d+px-"), "/2560px-") else ""
+        download(listOf(big, original).filter { it.startsWith("http") }, BingWallpaper.file(c, 0))
+        singleImage(c)
+        return key
+    }
+
+    /** NASA Astronomy Picture of the Day. Some days it's a video; then we fall back to Bing. */
+    private fun fetchNasa(c: Context, force: Boolean): String? {
+        val key = "nasa-${today()}"
+        if (unchanged(c, key, force)) return null
+        val o = JSONObject(get("https://api.nasa.gov/planetary/apod?api_key=DEMO_KEY"))
+        if (o.optString("media_type") != "image") return null
+        val urls = listOf(o.optString("hdurl"), o.optString("url")).filter { it.startsWith("http") }
+        download(urls, BingWallpaper.file(c, 0))
+        singleImage(c)
+        return key
+    }
+
     private fun get(url: String): String {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 15000
         conn.readTimeout = 15000
+        conn.setRequestProperty("User-Agent", "FoldLauncher/1.0 (personal Android launcher)")
         return conn.inputStream.bufferedReader().use { it.readText() }
     }
 
@@ -125,6 +174,7 @@ class BingWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
                 val conn = URL(u).openConnection() as HttpURLConnection
                 conn.connectTimeout = 15000
                 conn.readTimeout = 30000
+                conn.setRequestProperty("User-Agent", "FoldLauncher/1.0 (personal Android launcher)")
                 if (conn.responseCode != 200) continue
                 val tmp = File(dest.path + ".tmp")
                 conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
