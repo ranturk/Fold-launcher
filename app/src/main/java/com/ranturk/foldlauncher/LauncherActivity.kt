@@ -125,7 +125,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private val dockSlots = ArrayList<View>()
     private var drag: Drag? = null
     private var popup: PopupWindow? = null
-    private var resizeFrame: ResizeFrame? = null
+    private var resizeFrame: EditFrame? = null
     private val handler = Handler(Looper.getMainLooper())
     private var flipDir = 0
     private val flipRunnable = Runnable { doFlip() }
@@ -661,6 +661,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             }
         }
         val opts = mutableListOf(
+            opt("Edit layout") { showResize(null) },
             opt("Add widget") { pickWidget(WidgetController.Target(feed = true, cx = cx, cy = cy, right = right)) },
             opt("Add app…") { pickApp { k -> place(Item.app(k), FEED_SCALE, FEED_SCALE) } },
             opt("Add media player") { place(Item(Item.MEDIA), min(fc, FEED_SCALE * 4), FEED_SCALE * 2) },
@@ -1428,12 +1429,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     // ---------------------------------------------------------------- widget resize handles
 
-    private fun showResize(item: Item) {
+    private fun showResize(item: Item?) {
         dismissResize()
-        val f = ResizeFrame(item)
+        popup?.dismiss()
+        val f = EditFrame(item)
         resizeFrame = f
         root.addView(f, FrameLayout.LayoutParams(MATCH, MATCH))
-        toast("Drag the dots to resize. Tap anywhere else when you're done.")
+        toast("Edit mode: tap something to select it, drag it to move, drag the dots to resize.")
     }
 
     private fun dismissResize() {
@@ -1442,108 +1444,183 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         root.removeView(f)
     }
 
-    private inner class ResizeFrame(val item: Item) : View(this@LauncherActivity) {
+    /**
+     * Edit mode for the current page. Works by itself, without long-presses:
+     * tap an item to select it, drag its body to move it, drag the dots to resize it, tap Done to finish.
+     */
+    private inner class EditFrame(var item: Item?) : View(this@LauncherActivity) {
         private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = dp(2).toFloat()
             color = 0xFF5EEBFF.toInt()
         }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x1A5EEBFF }
         private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
         private val dotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = dp(3).toFloat()
             color = 0xFF5EEBFF.toInt()
         }
-        private var active = 0
-        private val r = RectF()
-
-        private fun grid(): CellLayout? {
-            val cl = currentCellLayout() ?: return null
-            return if (cl.cellW == 0 || gridOf(item)?.pos != pager.currentItem) null else cl
+        private val gridDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x40FFFFFF }
+        private val doneBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF21A1E25.toInt() }
+        private val doneText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF5EEBFF.toInt()
+            textAlign = Paint.Align.CENTER
+            textSize = dp(15).toFloat()
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
         }
+        private var mode = 0 // 0 none, 1-4 resize handle, 5 move
+        private var downX = 0f
+        private var downY = 0f
+        private var startX = 0
+        private var startY = 0
+        private val r = RectF()
+        private val done = RectF()
 
-        private fun bounds(): RectF? {
-            val cl = grid() ?: return null
+        private fun grid(): Grid? = gridAt(pager.currentItem)
+
+        private fun layout(): CellLayout? = currentCellLayout()?.takeIf { it.cellW > 0 && it.cellH > 0 }
+
+        private fun rectOf(it: Item): RectF? {
+            val cl = layout() ?: return null
             val loc = IntArray(2)
             cl.getLocationInWindow(loc)
             val ox = loc[0] + cl.originX
             return RectF(
-                (ox + item.x * cl.cellW).toFloat(), (loc[1] + item.y * cl.cellH).toFloat(),
-                (ox + (item.x + item.w) * cl.cellW).toFloat(), (loc[1] + (item.y + item.h) * cl.cellH).toFloat(),
+                (ox + it.x * cl.cellW).toFloat(), (loc[1] + it.y * cl.cellH).toFloat(),
+                (ox + (it.x + it.w) * cl.cellW).toFloat(), (loc[1] + (it.y + it.h) * cl.cellH).toFloat(),
             )
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val b = bounds() ?: run { postInvalidateDelayed(50); return }
-            r.set(b)
-            r.inset(dp(4).toFloat(), dp(4).toFloat())
-            canvas.drawRoundRect(r, dp(16).toFloat(), dp(16).toFloat(), stroke)
-            val rad = dp(8).toFloat()
-            for ((hx, hy) in handles(r)) {
-                canvas.drawCircle(hx, hy, rad, dot)
-                canvas.drawCircle(hx, hy, rad, dotRing)
-            }
         }
 
         private fun handles(b: RectF) = listOf(
             Pair(b.left, b.centerY()), Pair(b.centerX(), b.top), Pair(b.right, b.centerY()), Pair(b.centerX(), b.bottom),
         )
 
+        override fun onDraw(canvas: Canvas) {
+            val cl = layout()
+            if (cl == null) {
+                postInvalidateDelayed(50)
+                return
+            }
+            // Faint dots on every cell corner so you can see where things will snap.
+            val loc = IntArray(2)
+            cl.getLocationInWindow(loc)
+            val ox = loc[0] + cl.originX
+            val pr = viewRect(pager)
+            val rad = dp(1).toFloat()
+            for (gy in 0..cl.rows) {
+                val y = (loc[1] + gy * cl.cellH).toFloat()
+                if (y < pr.top || y > pr.bottom) continue
+                for (gx in 0..cl.cols) canvas.drawCircle((ox + gx * cl.cellW).toFloat(), y, rad, gridDot)
+            }
+            item?.let { sel ->
+                val b = rectOf(sel) ?: return@let
+                r.set(b)
+                r.inset(dp(3).toFloat(), dp(3).toFloat())
+                canvas.drawRoundRect(r, dp(18).toFloat(), dp(18).toFloat(), fill)
+                canvas.drawRoundRect(r, dp(18).toFloat(), dp(18).toFloat(), stroke)
+                for ((hx, hy) in handles(r)) {
+                    canvas.drawCircle(hx, hy, dp(9).toFloat(), dot)
+                    canvas.drawCircle(hx, hy, dp(9).toFloat(), dotRing)
+                }
+            }
+            val w = dp(96).toFloat()
+            val top = (topInset + dp(10)).toFloat()
+            done.set(width / 2f - w / 2, top, width / 2f + w / 2, top + dp(40))
+            canvas.drawRoundRect(done, dp(20).toFloat(), dp(20).toFloat(), doneBg)
+            canvas.drawText("Done", done.centerX(), done.centerY() - (doneText.descent() + doneText.ascent()) / 2, doneText)
+        }
+
         override fun onTouchEvent(e: MotionEvent): Boolean {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    val b = bounds()
-                    if (b == null) {
+                    downX = e.x
+                    downY = e.y
+                    mode = 0
+                    if (done.contains(e.x, e.y)) {
                         dismissResize()
                         return true
                     }
-                    active = 0
-                    handles(b).forEachIndexed { i, (hx, hy) ->
-                        if (hypot(e.x - hx, e.y - hy) < dp(32)) active = i + 1
+                    val sel = item
+                    val b = sel?.let { rectOf(it) }
+                    if (b != null) {
+                        handles(b).forEachIndexed { i, (hx, hy) -> if (hypot(e.x - hx, e.y - hy) < dp(30)) mode = i + 1 }
+                        if (mode == 0 && b.contains(e.x, e.y)) mode = 5
                     }
-                    if (active == 0) dismissResize()
+                    if (mode == 0) {
+                        // Pick whatever is under the finger.
+                        val g = grid()
+                        item = g?.items?.firstOrNull { rectOf(it)?.contains(e.x, e.y) == true }
+                        if (item != null) mode = 5
+                        invalidate()
+                    }
+                    item?.let { startX = it.x; startY = it.y }
                 }
-                MotionEvent.ACTION_MOVE -> if (active != 0) resizeTo(e.x, e.y)
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> active = 0
+                MotionEvent.ACTION_MOVE -> when (mode) {
+                    in 1..4 -> resizeTo(e.x, e.y)
+                    5 -> moveBy(e.x - downX, e.y - downY, e.y)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> mode = 0
             }
             return true
         }
 
+        private fun commit(sel: Item, nx: Int, ny: Int, nw: Int, nh: Int) {
+            val g = grid() ?: return
+            if (nx == sel.x && ny == sel.y && nw == sel.w && nh == sel.h) return
+            if (!fits(g.items, nx, ny, nw, nh, sel, g.maxRows, g.cols)) return
+            sel.x = nx
+            sel.y = ny
+            sel.w = nw
+            sel.h = nh
+            saveAndRefresh()
+            postInvalidateDelayed(40)
+        }
+
+        private fun moveBy(dx: Float, dy: Float, y: Float) {
+            val sel = item ?: return
+            val cl = layout() ?: return
+            val g = grid() ?: return
+            if (g.maxRows > rows) {
+                (cl.parent?.parent as? ScrollView)?.let { sv ->
+                    val pr = viewRect(pager)
+                    if (y < pr.top + dp(60)) sv.scrollBy(0, -dp(10)) else if (y > pr.bottom - dp(60)) sv.scrollBy(0, dp(10))
+                }
+            }
+            val nx = (startX + (dx / cl.cellW).roundToInt()).coerceIn(0, g.cols - sel.w)
+            val ny = (startY + (dy / cl.cellH).roundToInt()).coerceIn(0, max(0, g.maxRows - sel.h))
+            commit(sel, nx, ny, sel.w, sel.h)
+            invalidate()
+        }
+
         private fun resizeTo(x: Float, y: Float) {
-            val cl = grid() ?: return
-            val b = bounds() ?: return
-            val g = gridOf(item) ?: return
-            val page = g.items
+            val sel = item ?: return
+            val cl = layout() ?: return
+            val g = grid() ?: return
+            val b = rectOf(sel) ?: return
             val cw = cl.cellW.toFloat()
             val ch = cl.cellH.toFloat()
-            val gx = b.left - item.x * cw
-            val gy = b.top - item.y * ch
-            var nx = item.x
-            var ny = item.y
-            var nw = item.w
-            var nh = item.h
-            when (active) {
+            val gx = b.left - sel.x * cw
+            val gy = b.top - sel.y * ch
+            var nx = sel.x
+            var ny = sel.y
+            var nw = sel.w
+            var nh = sel.h
+            when (mode) {
                 1 -> {
-                    val right = item.x + item.w
+                    val right = sel.x + sel.w
                     nx = ((x - gx) / cw).roundToInt().coerceIn(0, right - 1)
                     nw = right - nx
                 }
                 2 -> {
-                    val bottom = item.y + item.h
+                    val bottom = sel.y + sel.h
                     ny = ((y - gy) / ch).roundToInt().coerceIn(0, bottom - 1)
                     nh = bottom - ny
                 }
-                3 -> nw = ((x - b.left) / cw).roundToInt().coerceIn(1, g.cols - item.x)
-                4 -> nh = ((y - b.top) / ch).roundToInt().coerceIn(1, g.maxRows - item.y)
+                3 -> nw = ((x - b.left) / cw).roundToInt().coerceIn(1, g.cols - sel.x)
+                4 -> nh = ((y - b.top) / ch).roundToInt().coerceIn(1, g.maxRows - sel.y)
             }
-            if (nx == item.x && ny == item.y && nw == item.w && nh == item.h) return
-            if (!fits(page, nx, ny, nw, nh, item, g.maxRows, g.cols)) return
-            item.x = nx
-            item.y = ny
-            item.w = nw
-            item.h = nh
-            saveAndRefresh()
-            postInvalidateDelayed(32)
+            commit(sel, nx, ny, nw, nh)
         }
     }
 
@@ -1668,7 +1745,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     )
 
     private fun widgetOptions(item: Item): List<Pair<String, () -> Unit>> {
-        val opts = mutableListOf(opt("Resize") { showResize(item) })
+        val opts = mutableListOf(opt("Move or resize") { showResize(item) })
         if (widgets.awm.getAppWidgetInfo(item.widgetId)?.configure != null) {
             opts += opt("Widget settings") { widgets.reconfigure(item.widgetId) }
         }
@@ -1730,6 +1807,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             val spot = if (fits(p, cx, cy, w, 1, null)) Pair(cx, cy) else findSpot(page, w, 1)
             if (spot != null) { p.add(Item(Item.MEDIA, x = spot.first, y = spot.second, w = w, h = 1)); saveAndRefresh() }
         }
+        opts.add(0, opt("Edit layout") { showResize(null) })
         opts += opt("Hidden apps") { hiddenAppsDialog() }
         opts += opt("Wallpaper…") { wallpaperMenu() }
         opts += opt("Launcher settings") { startActivity(Intent(this, SettingsActivity::class.java)) }
