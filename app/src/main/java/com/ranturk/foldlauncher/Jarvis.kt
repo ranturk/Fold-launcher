@@ -47,7 +47,7 @@ object HomeAssistant {
     }
 
     /** Call a Home Assistant service on one entity. Blocking. */
-    fun service(c: Context, domain: String, service: String, entityId: String): Boolean {
+    fun service(c: Context, domain: String, service: String, entityId: String, extra: JSONObject? = null): Boolean {
         val (b, t) = base(c) ?: return false
         return try {
             val conn = URL("$b/api/services/$domain/$service").openConnection() as HttpURLConnection
@@ -57,7 +57,8 @@ object HomeAssistant {
             conn.readTimeout = 12000
             conn.setRequestProperty("Authorization", "Bearer $t")
             conn.setRequestProperty("Content-Type", "application/json")
-            conn.outputStream.use { it.write(JSONObject().put("entity_id", entityId).toString().toByteArray()) }
+            val body = (extra ?: JSONObject()).put("entity_id", entityId)
+            conn.outputStream.use { it.write(body.toString().toByteArray()) }
             conn.responseCode in 200..299
         } catch (e: Exception) {
             false

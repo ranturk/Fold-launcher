@@ -1874,8 +1874,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             val r = handleTouch(e)
             if (e.actionMasked == MotionEvent.ACTION_MOVE && mode == 5) follow(e.x - downX, e.y - downY)
             if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
+                val wasHolding = holding
                 if (mode == 5 || holding) settle()
                 holding = false
+                // Picked up with a long-press: letting go drops it and leaves edit mode.
+                if (wasHolding) postDelayed({ if (resizeFrame === this) dismissResize() }, 420)
             }
             return r
         }

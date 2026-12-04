@@ -7,9 +7,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.res.ColorStateList
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -20,42 +24,48 @@ import android.text.format.DateFormat
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Calendar
 import java.util.Date
-import kotlin.random.Random
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
- * StandBy-style night-stand clock with three faces you swipe between:
- *  0 big bold digital time with date, weather and alarm beside it,
- *  1 analog clock next to this month's calendar,
- *  2 flip clock.
- * Swipe up for Home Assistant lights. Tap = brightness, long-press = colour, double-tap or back = close.
- * Everything is sized from the screen so nothing gets cropped. Drifts a little to protect the screen.
+ * Night-stand clock. Four faces you swipe between (flip, StandBy digital, analog + weather, LCD).
+ * Battery top right, next alarm as a floating pill, notification icons bottom right. The clock stays put.
+ * Swipe up: Home Assistant lights with dimmers, front door lock and thermostat.
+ * Tap = brightness, long-press = colour, double-tap or back = close.
  */
 class BedsideClockActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var face: StandByFace
-    private lateinit var status: TextView
+    private lateinit var battery: TextView
+    private lateinit var alarmPill: TextView
     private lateinit var apps: LinearLayout
-    private lateinit var info: TextView
     private lateinit var dots: LinearLayout
-    private lateinit var haPanel: LinearLayout
+    private lateinit var sheet: FrameLayout
+    private lateinit var sheetBody: LinearLayout
     private var levelIdx = 1
     private val levels = floatArrayOf(0.01f, 0.06f, 0.2f)
 
     private val tick = object : Runnable {
         override fun run() {
             face.invalidate()
-            updateInfo()
-            val delay = if (face.mode == 1) 1000L else 1000L * (60 - (System.currentTimeMillis() / 1000 % 60)).coerceAtLeast(1)
-            if (System.currentTimeMillis() / 60000 % 1 == 0L) drift()
-            main.postDelayed(this, delay)
+            updateAlarm()
+            main.postDelayed(this, 1000L * (60 - (System.currentTimeMillis() / 1000 % 60)).coerceAtLeast(1))
         }
     }
 
@@ -77,56 +87,53 @@ class BedsideClockActivity : Activity() {
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         face = StandByFace(this).apply {
-            mode = sp.getInt("clock_face", 0).coerceIn(0, StandByFace.FACES - 1)
-            colorIdx = sp.getInt("clock_color", 0)
+            mode = sp.getInt("clock_face2", 0).coerceIn(0, StandByFace.FACES - 1)
+            colorIdx = sp.getInt("clock_color2_$mode", StandByFace.defaultColor(mode))
             weather = readWeather()
         }
-        root.addView(face, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        root.addView(face, FrameLayout.LayoutParams(-1, -1))
 
-        status = TextView(this).apply {
-            textSize = 13f
+        battery = TextView(this).apply {
+            textSize = 14f
             setTextColor(SOFT)
             compoundDrawablePadding = dp(6)
+            gravity = Gravity.CENTER_VERTICAL
         }
-        root.addView(status, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
-            setMargins(dp(28), 0, 0, dp(20))
-        })
-        // Same information on every face: date, weather and next alarm, then notification icons, bottom right.
-        val corner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
-        info = TextView(this).apply {
-            textSize = 14f
-            setTextColor(0xCCE7EAF0.toInt())
-            gravity = Gravity.END
-            setLineSpacing(dp(3).toFloat(), 1f)
+        root.addView(battery, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(22), dp(28), 0) })
+
+        alarmPill = TextView(this).apply {
+            textSize = 15f
+            setTextColor(0xFFE9ECF1.toInt())
+            compoundDrawablePadding = dp(8)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(9), dp(18), dp(9))
+            background = GradientDrawable().apply { setColor(0x24FFFFFF); cornerRadius = dp(999).toFloat() }
+            elevation = dp(4).toFloat()
         }
-        corner.addView(info)
-        apps = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
-        corner.addView(apps, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
-        root.addView(corner, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
-            setMargins(0, 0, dp(28), dp(20))
-        })
+        root.addView(alarmPill, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(28), 0, 0, dp(20)) })
+
+        apps = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+        root.addView(apps, FrameLayout.LayoutParams(-2, dp(40), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(28), dp(20)) })
+
         dots = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        root.addView(dots, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, dp(12), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-            bottomMargin = dp(22)
-        })
+        root.addView(dots, FrameLayout.LayoutParams(-2, dp(12), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(32) })
         updateDots()
 
-        haPanel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(24), dp(24), dp(24))
-            background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(0xF2121418.toInt()); cornerRadius = dp(28).toFloat()
-            }
-            visibility = android.view.View.GONE
+        // Home Assistant sheet
+        sheet = FrameLayout(this).apply {
+            background = GradientDrawable().apply { setColor(0xF5101215.toInt()); cornerRadius = dp(28).toFloat() }
+            visibility = View.GONE
+            isClickable = true
         }
-        root.addView(haPanel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
-            setMargins(dp(24), 0, dp(24), dp(24))
-        })
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        sheetBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(18), dp(22), dp(22)) }
+        scroll.addView(sheetBody)
+        sheet.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+        root.addView(sheet, FrameLayout.LayoutParams(-1, -1).apply { setMargins(dp(20), dp(20), dp(20), dp(20)) })
 
         val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                if (haPanel.visibility == android.view.View.VISIBLE) { hideHa(); return true }
                 levelIdx = (levelIdx + 1) % levels.size
                 window.attributes = window.attributes.apply { screenBrightness = levels[levelIdx] }
                 return true
@@ -137,22 +144,21 @@ class BedsideClockActivity : Activity() {
             }
             override fun onLongPress(e: MotionEvent) {
                 face.colorIdx = (face.colorIdx + 1) % StandByFace.COLORS.size
-                Prefs.sp(this@BedsideClockActivity).edit().putInt("clock_color", face.colorIdx).apply()
+                Prefs.sp(this@BedsideClockActivity).edit().putInt("clock_color2_${face.mode}", face.colorIdx).apply()
                 face.invalidate()
             }
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
-                if (kotlin.math.abs(vy) > kotlin.math.abs(vx)) {
-                    if (vy < 0) showHa() else hideHa()
+                if (abs(vy) > abs(vx)) {
+                    if (vy < 0) showSheet()
                 } else {
                     val n = StandByFace.FACES
                     face.mode = (face.mode + (if (vx < 0) 1 else n - 1)) % n
-                    Prefs.sp(this@BedsideClockActivity).edit().putInt("clock_face", face.mode).apply()
+                    face.colorIdx = Prefs.sp(this@BedsideClockActivity).getInt("clock_color2_${face.mode}", StandByFace.defaultColor(face.mode))
+                    Prefs.sp(this@BedsideClockActivity).edit().putInt("clock_face2", face.mode).apply()
                     face.alpha = 0f
                     face.animate().alpha(1f).setDuration(350).start()
                     face.invalidate()
                     updateDots()
-                    main.removeCallbacks(tick)
-                    main.post(tick)
                 }
                 return true
             }
@@ -163,6 +169,11 @@ class BedsideClockActivity : Activity() {
             it.hide(WindowInsets.Type.systemBars())
             it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (sheet.visibility == View.VISIBLE) hideSheet() else super.onBackPressed()
     }
 
     override fun onResume() {
@@ -183,37 +194,39 @@ class BedsideClockActivity : Activity() {
         super.onPause()
     }
 
-    private fun updateInfo() {
-        val now = Date()
-        val h24 = DateFormat.is24HourFormat(this)
-        val lines = mutableListOf(DateFormat.format("EEEE, MMMM d", now).toString() + (face.weather?.let { "  ·  $it" } ?: ""))
-        val next = getSystemService(AlarmManager::class.java)?.nextAlarmClock
-        if (next != null && next.triggerTime - System.currentTimeMillis() < 24 * 3600_000L) {
-            lines += "Alarm " + DateFormat.format(if (h24) "HH:mm" else "h:mm a", next.triggerTime)
-        }
-        info.text = lines.joinToString("\n")
-    }
-
-    private fun drift() {
-        face.translationX = Random.nextInt(-dp(8), dp(8)).toFloat()
-        face.translationY = Random.nextInt(-dp(8), dp(8)).toFloat()
-    }
-
     private fun updateDots() {
         dots.removeAllViews()
-        for (i in 0 until StandByFace.FACES) dots.addView(android.view.View(this).apply {
-            background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(if (i == face.mode) 0x99FFFFFF.toInt() else 0x33FFFFFF); cornerRadius = dp(4).toFloat()
+        for (i in 0 until StandByFace.FACES) dots.addView(View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(if (i == face.mode) 0x88FFFFFF.toInt() else 0x2EFFFFFF); cornerRadius = dp(4).toFloat()
             }
         }, LinearLayout.LayoutParams(if (i == face.mode) dp(16) else dp(6), dp(6)).apply { marginStart = dp(3); marginEnd = dp(3) })
     }
 
-    /** Current temperature cached by the Weather & clock widget. */
-    private fun readWeather(): String? = try {
-        val o = org.json.JSONObject(Prefs.sp(this).getString("weather_json", null) ?: "")
-        "${Math.round(o.getJSONObject("current").optDouble("temperature_2m"))}°"
+    private fun readWeather(): StandByFace.Weather? = try {
+        val o = JSONObject(Prefs.sp(this).getString("weather_json", null) ?: "")
+        val cur = o.getJSONObject("current")
+        val daily = o.optJSONObject("daily")
+        StandByFace.Weather(
+            cur.optDouble("temperature_2m").roundToInt(),
+            cur.optInt("weather_code", -1),
+            daily?.optJSONArray("temperature_2m_max")?.optDouble(0)?.takeIf { !it.isNaN() }?.roundToInt(),
+            daily?.optJSONArray("temperature_2m_min")?.optDouble(0)?.takeIf { !it.isNaN() }?.roundToInt(),
+        )
     } catch (e: Exception) {
         null
+    }
+
+    private fun updateAlarm() {
+        val next = getSystemService(AlarmManager::class.java)?.nextAlarmClock
+        if (next == null || next.triggerTime - System.currentTimeMillis() > 24 * 3600_000L) {
+            alarmPill.visibility = View.GONE
+            return
+        }
+        alarmPill.visibility = View.VISIBLE
+        alarmPill.text = DateFormat.format(if (DateFormat.is24HourFormat(this)) "HH:mm" else "h:mm a", next.triggerTime)
+        val icon = getDrawable(R.drawable.ic_alarm)?.mutate()?.apply { setTint(StandByFace.COLORS[face.colorIdx]); setBounds(0, 0, dp(16), dp(16)) }
+        alarmPill.setCompoundDrawables(icon, null, null, null)
     }
 
     private fun updateBattery(i: Intent) {
@@ -222,9 +235,13 @@ class BedsideClockActivity : Activity() {
         val pct = if (level >= 0 && scale > 0) level * 100 / scale else 0
         val st = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
         val charging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL
-        val icon = if (charging) getDrawable(R.drawable.ic_bolt)?.mutate()?.apply { setTint(StandByFace.COLORS[face.colorIdx]); setBounds(0, 0, dp(14), dp(14)) } else null
-        status.setCompoundDrawables(icon, null, null, null)
-        status.text = if (st == BatteryManager.BATTERY_STATUS_FULL) "$pct% · charged" else if (charging) "$pct% · charging" else "$pct%"
+        val icon = if (charging) getDrawable(R.drawable.ic_bolt)?.mutate()?.apply { setTint(0xFF8CCB8A.toInt()); setBounds(0, 0, dp(15), dp(15)) } else null
+        battery.setCompoundDrawables(icon, null, null, null)
+        battery.text = when {
+            st == BatteryManager.BATTERY_STATUS_FULL -> "$pct%  Charged"
+            charging -> "$pct%  Charging"
+            else -> "$pct%"
+        }
     }
 
     private fun updateApps() {
@@ -237,75 +254,205 @@ class BedsideClockActivity : Activity() {
             } ?: return@forEach
             apps.addView(ImageView(this).apply {
                 setImageDrawable(d)
-                alpha = 0.7f
-            }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginStart = dp(8) })
+                alpha = 0.75f
+            }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginStart = dp(10) })
         }
     }
 
-    /** Swipe up: your Home Assistant lights and switches as big tap-to-toggle tiles. */
-    private fun showHa() {
-        haPanel.visibility = android.view.View.VISIBLE
-        haPanel.translationY = dp(400).toFloat()
-        haPanel.animate().translationY(0f).setDuration(320).start()
-        haPanel.removeAllViews()
-        haPanel.addView(TextView(this).apply {
-            text = "Loading Home Assistant…"; setTextColor(SOFT); textSize = 15f
-        })
+    // ------------------------------------------------------------------ Home Assistant sheet
+
+    private fun showSheet() {
+        sheet.visibility = View.VISIBLE
+        sheet.translationY = resources.displayMetrics.heightPixels.toFloat()
+        sheet.animate().translationY(0f).setDuration(320).start()
+        sheetBody.removeAllViews()
+        sheetBody.addView(header())
+        sheetBody.addView(label("Loading Home Assistant…"))
         Thread {
             val body = HomeAssistant.get(this, "/api/states")
-            val items = try {
-                val arr = org.json.JSONArray(body ?: "[]")
-                (0 until arr.length()).map { arr.getJSONObject(it) }
-                    .filter { it.optString("entity_id").substringBefore('.') in setOf("light", "switch", "fan") }
-                    .map { Triple(it.optString("entity_id"), it.optJSONObject("attributes")?.optString("friendly_name")?.ifBlank { null } ?: it.optString("entity_id"), it.optString("state") == "on") }
-                    .sortedBy { it.second.lowercase() }.take(12)
-            } catch (e: Exception) { emptyList() }
-            main.post { fillHa(items, body != null) }
+            val arr = try { JSONArray(body ?: "[]") } catch (e: Exception) { JSONArray() }
+            val all = (0 until arr.length()).map { arr.getJSONObject(it) }
+            main.post { fillSheet(all, body != null) }
         }.start()
     }
 
-    private fun fillHa(items: List<Triple<String, String, Boolean>>, ok: Boolean) {
-        haPanel.removeAllViews()
-        if (!ok || items.isEmpty()) {
-            haPanel.addView(TextView(this).apply {
-                text = if (!ok) "Set your Home Assistant address and token in launcher settings" else "No lights found"
-                setTextColor(SOFT); textSize = 15f
-            })
+    private fun hideSheet() {
+        sheet.animate().translationY(resources.displayMetrics.heightPixels.toFloat()).setDuration(260)
+            .withEndAction { sheet.visibility = View.GONE }.start()
+    }
+
+    private fun header() = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(TextView(context).apply {
+            text = "Home"; textSize = 22f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        addView(TextView(context).apply {
+            text = "Close"; textSize = 15f; setTextColor(0xFFE9ECF1.toInt())
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+            background = GradientDrawable().apply { setColor(0x22FFFFFF); cornerRadius = dp(999).toFloat() }
+            setOnClickListener { hideSheet() }
+        })
+        setPadding(0, 0, 0, dp(14))
+    }
+
+    private fun label(t: String) = TextView(this).apply { text = t; setTextColor(SOFT); textSize = 15f; setPadding(0, dp(6), 0, dp(6)) }
+
+    private fun card() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(18), dp(14), dp(18), dp(14))
+        background = GradientDrawable().apply { setColor(0xFF1D2025.toInt()); cornerRadius = dp(22).toFloat() }
+    }
+
+    private fun name(o: JSONObject) = o.optJSONObject("attributes")?.optString("friendly_name")?.ifBlank { null } ?: o.optString("entity_id")
+
+    private fun call(domain: String, service: String, id: String, extra: JSONObject? = null) {
+        Thread { HomeAssistant.service(this, domain, service, id, extra) }.start()
+    }
+
+    private fun fillSheet(all: List<JSONObject>, ok: Boolean) {
+        sheetBody.removeAllViews()
+        sheetBody.addView(header())
+        if (!ok) {
+            sheetBody.addView(label("Set your Home Assistant address and token in launcher settings (Jarvis section)."))
             return
         }
+        val climate = all.firstOrNull { it.optString("entity_id").startsWith("climate.") }
+        val lock = all.filter { it.optString("entity_id").startsWith("lock.") }
+            .let { l -> l.firstOrNull { name(it).contains("front", true) } ?: l.firstOrNull() }
+        if (climate != null || lock != null) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            climate?.let { row.addView(thermostat(it), LinearLayout.LayoutParams(0, -1, 1f)) }
+            lock?.let { row.addView(lockCard(it), LinearLayout.LayoutParams(0, -1, 1f).apply { if (climate != null) marginStart = dp(12) }) }
+            sheetBody.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
+        }
+        val lights = all.filter { it.optString("entity_id").startsWith("light.") && it.optString("state") != "unavailable" }
+            .sortedBy { name(it).lowercase() }
+        if (lights.isEmpty()) sheetBody.addView(label("No lights found"))
         var row: LinearLayout? = null
-        items.forEachIndexed { i, (id, name, on) ->
-            if (i % 3 == 0) {
+        lights.forEachIndexed { i, o ->
+            if (i % 2 == 0) {
                 row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                haPanel.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(72)).apply { topMargin = if (i == 0) 0 else dp(10) })
+                sheetBody.addView(row, LinearLayout.LayoutParams(-1, -2).apply { if (i > 0) topMargin = dp(12) })
             }
-            var state = on
-            val tile = TextView(this).apply {
-                text = name
-                textSize = 14f
-                maxLines = 2
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(16), 0, dp(12), 0)
-                fun paint() {
-                    setTextColor(if (state) 0xFF1A1400.toInt() else SOFT)
-                    background = android.graphics.drawable.GradientDrawable().apply {
-                        setColor(if (state) 0xFFFFD27A.toInt() else 0xFF22252B.toInt()); cornerRadius = dp(22).toFloat()
-                    }
-                }
-                paint()
-                setOnClickListener {
-                    state = !state
-                    paint()
-                    Thread { HomeAssistant.service(this@BedsideClockActivity, id.substringBefore('.'), "toggle", id) }.start()
-                }
-            }
-            row?.addView(tile, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply { if (i % 3 != 0) marginStart = dp(10) })
+            row?.addView(lightCard(o), LinearLayout.LayoutParams(0, -2, 1f).apply { if (i % 2 == 1) marginStart = dp(12) })
         }
     }
 
-    private fun hideHa() {
-        if (haPanel.visibility != android.view.View.VISIBLE) return
-        haPanel.animate().translationY(dp(400).toFloat()).setDuration(260).withEndAction { haPanel.visibility = android.view.View.GONE }.start()
+    /** A light: tap the name to switch it, drag the slider to dim it. */
+    private fun lightCard(o: JSONObject): View {
+        val id = o.optString("entity_id")
+        var on = o.optString("state") == "on"
+        val bri = o.optJSONObject("attributes")?.optInt("brightness", if (on) 255 else 0) ?: 0
+        val c = card()
+        val title = TextView(this).apply { text = name(o); textSize = 15f; maxLines = 1; typeface = Typeface.DEFAULT_BOLD }
+        val pct = TextView(this).apply { textSize = 13f }
+        val bar = SeekBar(this).apply { max = 100; progress = if (on) (bri * 100 / 255).coerceAtLeast(1) else 0 }
+        fun paint() {
+            val bg = c.background as GradientDrawable
+            bg.setColor(if (on) 0xFF3A3221.toInt() else 0xFF1D2025.toInt())
+            title.setTextColor(if (on) 0xFFFFD27A.toInt() else 0xFFE9ECF1.toInt())
+            pct.setTextColor(SOFT)
+            pct.text = if (on) "${bar.progress}%" else "Off"
+            bar.progressTintList = android.content.res.ColorStateList.valueOf(if (on) 0xFFFFD27A.toInt() else 0xFF5A5F68.toInt())
+            bar.thumbTintList = bar.progressTintList
+        }
+        title.setOnClickListener {
+            on = !on
+            if (on && bar.progress == 0) bar.progress = 100
+            paint()
+            call("light", if (on) "turn_on" else "turn_off", id)
+        }
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                if (fromUser) { on = p > 0; paint() }
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {
+                val p = bar.progress
+                if (p == 0) call("light", "turn_off", id) else call("light", "turn_on", id, JSONObject().put("brightness_pct", p))
+            }
+        })
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        top.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(pct)
+        c.addView(top)
+        c.addView(bar, LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(4) })
+        paint()
+        return c
+    }
+
+    private fun lockCard(o: JSONObject): View {
+        val id = o.optString("entity_id")
+        var locked = o.optString("state") == "locked"
+        var armed = false
+        val c = card()
+        c.addView(TextView(this).apply { text = name(o); textSize = 15f; setTextColor(0xFFE9ECF1.toInt()); typeface = Typeface.DEFAULT_BOLD; maxLines = 1 })
+        val state = TextView(this).apply { textSize = 26f; typeface = Typeface.DEFAULT_BOLD }
+        val btn = TextView(this).apply {
+            textSize = 15f; gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(12))
+            setTextColor(Color.WHITE)
+        }
+        fun paint() {
+            state.text = if (locked) "Locked" else "Unlocked"
+            state.setTextColor(if (locked) 0xFF8CCB8A.toInt() else 0xFFFF8A65.toInt())
+            btn.text = when {
+                locked && armed -> "Tap again to unlock"
+                locked -> "Unlock"
+                else -> "Lock"
+            }
+            btn.background = GradientDrawable().apply { setColor(if (armed) 0xFFB5463C.toInt() else 0x2EFFFFFF); cornerRadius = dp(999).toFloat() }
+        }
+        btn.setOnClickListener {
+            if (locked && !armed) {
+                // Unlocking needs a second tap so it can't happen by accident in the dark.
+                armed = true; paint()
+                main.postDelayed({ armed = false; paint() }, 4000)
+                return@setOnClickListener
+            }
+            armed = false
+            locked = !locked
+            paint()
+            call("lock", if (locked) "lock" else "unlock", id)
+        }
+        c.addView(state, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
+        c.addView(btn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        paint()
+        return c
+    }
+
+    private fun thermostat(o: JSONObject): View {
+        val id = o.optString("entity_id")
+        val a = o.optJSONObject("attributes") ?: JSONObject()
+        val step = if (a.optDouble("target_temp_step", 0.0) > 0) a.optDouble("target_temp_step") else 1.0
+        var target = a.optDouble("temperature", Double.NaN)
+        val c = card()
+        c.addView(TextView(this).apply { text = name(o); textSize = 15f; setTextColor(0xFFE9ECF1.toInt()); typeface = Typeface.DEFAULT_BOLD; maxLines = 1 })
+        val cur = a.optDouble("current_temperature", Double.NaN)
+        c.addView(TextView(this).apply {
+            text = (if (!cur.isNaN()) "Now ${cur.roundToInt()}°  ·  " else "") + o.optString("state").replaceFirstChar { it.uppercase() }
+            textSize = 13f; setTextColor(SOFT)
+        })
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val value = TextView(this).apply { textSize = 30f; setTextColor(0xFFFFC46B.toInt()); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER }
+        fun show() { value.text = if (target.isNaN()) "--" else "${if (step < 1) target else target.roundToInt().toDouble()}".removeSuffix(".0") + "°" }
+        fun btn(t: String, d: Double) = TextView(this).apply {
+            text = t; textSize = 24f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+            background = GradientDrawable().apply { setColor(0x2EFFFFFF); shape = GradientDrawable.OVAL }
+            setOnClickListener {
+                if (target.isNaN()) return@setOnClickListener
+                target += d
+                show()
+                main.removeCallbacksAndMessages("thermo")
+                main.postAtTime({ call("climate", "set_temperature", id, JSONObject().put("temperature", target)) }, "thermo", android.os.SystemClock.uptimeMillis() + 900)
+            }
+        }
+        row.addView(btn("−", -step), LinearLayout.LayoutParams(dp(48), dp(48)))
+        row.addView(value, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(btn("+", step), LinearLayout.LayoutParams(dp(48), dp(48)))
+        c.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        show()
+        return c
     }
 
     companion object {
@@ -314,185 +461,306 @@ class BedsideClockActivity : Activity() {
 }
 
 /**
- * The clock faces. Each shows only the time (the activity adds date, alarm, weather, battery and
- * notifications around it) and sizes itself to fit, using about 80% of the screen.
- *  0 Bold   1 Flip (hours, minutes, seconds, with real flips)   2 Thin   3 Stacked   4 Two-tone
+ * The clock faces; each stays in one place and sizes itself to fit.
+ *  0 Flip: a card per digit, warm digits, date underneath (the How-To Geek one)
+ *  1 StandBy: big bold digits with the day and weather beside them
+ *  2 Analog + weather (no ticking second hand)
+ *  3 LCD: seven-segment digits with date, temperature and day underneath
  */
-class StandByFace(ctx: Context) : android.view.View(ctx) {
+class StandByFace(ctx: Context) : View(ctx) {
+    class Weather(val temp: Int, val code: Int, val hi: Int?, val lo: Int?)
+
     var mode = 0
     var colorIdx = 0
-    var weather: String? = null
-    private val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-    private val condensed = Typeface.create("sans-serif-condensed", Typeface.BOLD)
-    private val thin = Typeface.create("sans-serif-thin", Typeface.NORMAL)
-    private val light = Typeface.create("sans-serif-light", Typeface.NORMAL)
+    var weather: Weather? = null
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bold = Typeface.create("sans-serif-condensed", Typeface.BOLD)
     private val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-    private val black = Typeface.create("sans-serif-black", Typeface.NORMAL)
+    private val heavy = Typeface.create("sans-serif-black", Typeface.NORMAL)
 
     private val accent get() = COLORS[colorIdx]
     private fun h24() = DateFormat.is24HourFormat(context)
-    private fun hh(now: Date) = DateFormat.format(if (h24()) "HH" else "h", now).toString()
-    private fun mm(now: Date) = DateFormat.format("mm", now).toString()
 
-    // Usable box: a bit smaller than the screen, leaving room for the info corner.
-    private val boxW get() = width * 0.80f
-    private val boxH get() = height * 0.56f
-    private val boxCy get() = height * 0.44f
-
-    override fun onDraw(c: android.graphics.Canvas) {
-        p.letterSpacing = 0f
-        p.textAlign = android.graphics.Paint.Align.CENTER
-        p.style = android.graphics.Paint.Style.FILL
+    override fun onDraw(c: Canvas) {
+        p.reset(); p.isAntiAlias = true
         when (mode) {
-            1 -> drawFlip(c)
-            2 -> drawSingle(c, thin, 0xFFE9ECF1.toInt(), 0.02f)
-            3 -> drawStacked(c)
-            4 -> drawTwoTone(c)
-            else -> drawSingle(c, condensed, accent, -0.03f)
+            1 -> drawStandBy(c)
+            2 -> drawAnalog(c)
+            3 -> drawLcd(c)
+            else -> drawFlip(c)
         }
     }
 
-    private fun fit(text: String, maxW: Float, maxH: Float, tf: Typeface, spacing: Float = 0f): Float {
-        p.typeface = tf
-        p.letterSpacing = spacing
-        p.textSize = 100f
-        val w = p.measureText(text)
-        val fm = p.fontMetrics
-        // Digits only use cap height, not the full line.
-        val h = -fm.ascent * 0.78f
-        return minOf(100f * maxW / w, 100f * maxH / h)
+    private fun centerText(c: Canvas, t: String, x: Float, cy: Float) {
+        val b = Rect()
+        p.getTextBounds(t, 0, t.length, b)
+        c.drawText(t, x, cy - b.exactCenterY(), p)
     }
 
-    private fun drawCentered(c: android.graphics.Canvas, t: String, cx: Float, cy: Float) {
-        val bounds = android.graphics.Rect()
-        p.getTextBounds(t, 0, t.length, bounds)
-        c.drawText(t, cx, cy - bounds.exactCenterY(), p)
+    private fun sizeFor(t: String, maxW: Float, maxH: Float, tf: Typeface): Float {
+        p.typeface = tf; p.textSize = 100f
+        val b = Rect()
+        p.getTextBounds(t, 0, t.length, b)
+        return minOf(100f * maxW / p.measureText(t), 100f * maxH / b.height().coerceAtLeast(1))
     }
 
-    private fun drawSingle(c: android.graphics.Canvas, tf: Typeface, color: Int, spacing: Float) {
+    private fun condition(code: Int) = when (code) {
+        0 -> "Clear"; 1, 2 -> "Partly cloudy"; 3 -> "Cloudy"; 45, 48 -> "Fog"
+        in 51..57 -> "Drizzle"; in 61..67, in 80..82 -> "Rain"; in 71..77, 85, 86 -> "Snow"; in 95..99 -> "Storms"
+        else -> ""
+    }
+
+    // ---------------------------------------------------------------- flip
+    private val shown = arrayOf("", "", "", "")
+    private val prev = arrayOf("", "", "", "")
+    private val flipT = floatArrayOf(1f, 1f, 1f, 1f)
+
+    private fun drawFlip(c: Canvas) {
         val now = Date()
-        val t = hh(now) + ":" + mm(now)
-        p.textSize = fit(t, boxW, boxH, tf, spacing)
-        p.typeface = tf; p.letterSpacing = spacing; p.color = color
-        drawCentered(c, t, width / 2f, boxCy)
-    }
-
-    /** Hours on top of minutes, big and heavy, like StandBy's stacked style. */
-    private fun drawStacked(c: android.graphics.Canvas) {
-        val now = Date()
-        val h = hh(now).padStart(2, '0')
-        val m = mm(now)
-        val size = fit("88", boxW, height * 0.36f, black, -0.04f)
-        p.typeface = black; p.textSize = size; p.letterSpacing = -0.04f
-        p.color = accent
-        drawCentered(c, h, width / 2f, boxCy - size * 0.40f)
-        p.color = 0xFFE9ECF1.toInt()
-        drawCentered(c, m, width / 2f, boxCy + size * 0.40f)
-    }
-
-    /** Hours in your colour, minutes in white. */
-    private fun drawTwoTone(c: android.graphics.Canvas) {
-        val now = Date()
-        val h = hh(now); val m = mm(now)
-        val t = "$h:$m"
-        p.textSize = fit(t, boxW, boxH, medium, -0.02f)
-        p.typeface = medium; p.letterSpacing = -0.02f
-        val wH = p.measureText("$h:")
-        val wAll = p.measureText(t)
-        val x0 = (width - wAll) / 2f
-        val bounds = android.graphics.Rect()
-        p.getTextBounds(t, 0, t.length, bounds)
-        val y = boxCy - bounds.exactCenterY()
-        p.textAlign = android.graphics.Paint.Align.LEFT
-        p.color = accent
-        c.drawText("$h:", x0, y, p)
-        p.color = 0xFFE9ECF1.toInt()
-        c.drawText(m, x0 + wH, y, p)
-    }
-
-    // ---- flip clock with three cards and a folding animation when a card changes
-    private val shown = arrayOf("", "", "")
-    private val prev = arrayOf("", "", "")
-    private val flipT = floatArrayOf(1f, 1f, 1f)
-
-    private fun startFlip(i: Int, old: String) {
-        prev[i] = old
-        android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 520
-            interpolator = android.view.animation.AccelerateDecelerateInterpolator()
-            addUpdateListener { flipT[i] = it.animatedValue as Float; invalidate() }
-            start()
+        val h = DateFormat.format(if (h24()) "HH" else "h", now).toString()
+        val digits = (h + DateFormat.format("mm", now)).padStart(4, ' ')
+        for (i in 0..3) {
+            val d = digits[i].toString()
+            if (d != shown[i]) {
+                if (shown[i].isNotEmpty() && shown[i] != " ") {
+                    prev[i] = shown[i]
+                    val idx = i
+                    android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                        duration = 900
+                        interpolator = android.view.animation.AccelerateDecelerateInterpolator()
+                        addUpdateListener { flipT[idx] = it.animatedValue as Float; invalidate() }
+                        start()
+                    }
+                }
+                shown[i] = d
+            }
         }
-    }
-
-    private fun drawFlip(c: android.graphics.Canvas) {
-        val now = Date()
-        val vals = arrayOf(DateFormat.format(if (h24()) "HH" else "hh", now).toString(), mm(now), DateFormat.format("ss", now).toString())
-        for (i in 0..2) if (vals[i] != shown[i]) {
-            if (shown[i].isNotEmpty()) startFlip(i, shown[i])
-            shown[i] = vals[i]
+        val gap = width * 0.012f
+        val colonW = width * 0.045f
+        val cardW = minOf((width * 0.74f - colonW - gap * 2) / 4f, height * 0.42f * 0.8f)
+        val cardH = cardW * 1.28f
+        val total = cardW * 4 + gap * 2 + colonW
+        var x = (width - total) / 2f
+        val top = height * 0.42f - cardH / 2f
+        for (i in 0..3) {
+            if (i == 2) {
+                p.color = accent
+                val cx = x + colonW / 2f
+                c.drawCircle(cx, top + cardH * 0.38f, cardW * 0.065f, p)
+                c.drawCircle(cx, top + cardH * 0.62f, cardW * 0.065f, p)
+                x += colonW
+            }
+            if (shown[i] != " ") flipCard(c, i, x, top, cardW, cardH)
+            x += cardW + if (i == 0 || i == 2) gap else 0f
         }
-        val gap = width * 0.02f
-        // Seconds card is smaller, sitting at the bottom right of the minutes card.
-        val unitW = minOf((boxW - gap * 2) / 2.6f, boxH * 1.02f)
-        val unitH = unitW * 0.98f
-        val secW = unitW * 0.6f
-        val total = unitW * 2 + secW + gap * 2
-        val x0 = (width - total) / 2f
-        val top = boxCy - unitH / 2f
-        drawCard(c, 0, x0, top, unitW, unitH)
-        drawCard(c, 1, x0 + unitW + gap, top, unitW, unitH)
-        drawCard(c, 2, x0 + unitW * 2 + gap * 2, top + unitH - secW * 0.98f, secW, secW * 0.98f)
+        // Date in spaced capitals under the cards.
+        p.typeface = medium; p.textSize = cardH * 0.085f; p.letterSpacing = 0.25f
+        p.color = 0xCCE9DCC8.toInt(); p.textAlign = Paint.Align.LEFT
+        c.drawText(DateFormat.format("EEEE d MMMM", now).toString().uppercase(), (width - total) / 2f + dp(4), top + cardH + cardH * 0.22f, p)
+        p.letterSpacing = 0f
         if (!h24()) {
-            p.textAlign = android.graphics.Paint.Align.LEFT
-            p.typeface = medium; p.textSize = unitH * 0.07f; p.color = 0x99E7EAF0.toInt()
-            c.drawText(DateFormat.format("a", now).toString(), x0 + unitW * 0.06f, top + unitH - unitH * 0.06f, p)
+            p.textSize = cardH * 0.07f; p.textAlign = Paint.Align.RIGHT; p.color = 0x99E9DCC8.toInt()
+            c.drawText(DateFormat.format("a", now).toString(), (width + total) / 2f - dp(4), top + cardH + cardH * 0.22f, p)
         }
     }
 
-    private fun drawCard(c: android.graphics.Canvas, i: Int, l: Float, t: Float, w: Float, h: Float) {
+    private fun flipCard(c: Canvas, i: Int, l: Float, t: Float, w: Float, h: Float) {
         val mid = t + h / 2f
-        val rad = w * 0.08f
-        val size = fit("88", w * 0.80f, h * 0.70f, light)
+        val rad = w * 0.10f
+        val size = sizeFor("8", w * 0.9f, h * 0.66f, heavy)
         fun half(text: String, topHalf: Boolean) {
             c.save()
             c.clipRect(l, if (topHalf) t else mid, l + w, if (topHalf) mid else t + h)
-            p.style = android.graphics.Paint.Style.FILL
-            p.color = if (topHalf) 0xFF24272C.toInt() else 0xFF1C1E22.toInt()
+            p.style = Paint.Style.FILL
+            p.color = if (topHalf) 0xFF17171A.toInt() else 0xFF121215.toInt()
             c.drawRoundRect(l, t, l + w, t + h, rad, rad, p)
-            p.typeface = light; p.textSize = size; p.letterSpacing = 0f
-            p.textAlign = android.graphics.Paint.Align.CENTER
-            p.color = 0xFFE9ECF1.toInt()
-            drawCentered(c, text, l + w / 2f, mid)
+            p.typeface = heavy; p.textSize = size; p.textAlign = Paint.Align.CENTER; p.color = accent
+            centerText(c, text, l + w / 2f, mid)
             c.restore()
         }
         val f = flipT[i]
-        val new = shown[i]
         val old = prev[i]
+        val new = shown[i]
         if (f >= 1f || old.isEmpty()) {
             half(new, true); half(new, false)
         } else {
-            // Behind: new top half, old bottom half. In front: the flap falling.
             half(new, true); half(old, false)
             c.save()
             if (f < 0.5f) {
-                c.scale(1f, 1f - f * 2f, 0f, mid)
-                half(old, true)
+                c.scale(1f, 1f - f * 2f, 0f, mid); half(old, true)
             } else {
-                c.scale(1f, f * 2f - 1f, 0f, mid)
-                half(new, false)
+                c.scale(1f, f * 2f - 1f, 0f, mid); half(new, false)
             }
             c.restore()
         }
         p.color = Color.BLACK
-        p.strokeWidth = maxOf(2f, h * 0.012f)
+        p.strokeWidth = maxOf(2f, h * 0.01f)
         c.drawLine(l, mid, l + w, mid, p)
     }
 
+    // ---------------------------------------------------------------- StandBy digital
+    private fun drawStandBy(c: Canvas) {
+        val now = Date()
+        val t = DateFormat.format(if (h24()) "HH:mm" else "h:mm", now).toString()
+        val side = width * 0.16f
+        p.letterSpacing = -0.03f
+        p.textSize = sizeFor(t, width * 0.72f - side, height * 0.46f, bold)
+        p.typeface = bold; p.color = accent; p.textAlign = Paint.Align.LEFT
+        val tw = p.measureText(t)
+        val total = tw + dp(26) + side
+        val x0 = (width - total) / 2f
+        val b = Rect(); p.getTextBounds(t, 0, t.length, b)
+        val cy = height * 0.42f
+        val base = cy - b.exactCenterY()
+        c.drawText(t, x0, base, p)
+        p.letterSpacing = 0f
+        val sx = x0 + tw + dp(26)
+        val small = b.height() * 0.15f
+        p.typeface = medium; p.textSize = small; p.color = 0xFFE7EAF0.toInt()
+        var y = base - b.height() + small
+        c.drawText(DateFormat.format("EEE d", now).toString().uppercase(), sx, y, p)
+        weather?.let { y += small * 1.35f; c.drawText("${it.temp}°", sx, y, p) }
+        if (!h24()) { p.color = 0x99E7EAF0.toInt(); c.drawText(DateFormat.format("a", now).toString(), sx, base, p) }
+    }
+
+    // ---------------------------------------------------------------- analog + weather
+    private fun drawAnalog(c: Canvas) {
+        val cal = Calendar.getInstance()
+        val r = minOf(width * 0.2f, height * 0.33f)
+        val cx = width * 0.32f
+        val cy = height * 0.42f
+        p.style = Paint.Style.FILL; p.color = 0xFF141518.toInt()
+        c.drawCircle(cx, cy, r, p)
+        for (i in 0 until 60) {
+            val a = Math.toRadians(i * 6.0 - 90)
+            val outer = r * 0.95f
+            val inner = if (i % 5 == 0) r * 0.85f else r * 0.90f
+            p.color = if (i % 5 == 0) 0xFFE7EAF0.toInt() else 0x55E7EAF0
+            p.strokeWidth = if (i % 5 == 0) dp(2).toFloat() else dp(1).toFloat()
+            c.drawLine(cx + (inner * cos(a)).toFloat(), cy + (inner * sin(a)).toFloat(), cx + (outer * cos(a)).toFloat(), cy + (outer * sin(a)).toFloat(), p)
+        }
+        p.typeface = medium; p.textSize = r * 0.15f; p.color = 0xFFE7EAF0.toInt(); p.textAlign = Paint.Align.CENTER
+        for (n in 1..12) {
+            val a = Math.toRadians(n * 30.0 - 90)
+            centerText(c, "$n", cx + (r * 0.70f * cos(a)).toFloat(), cy + (r * 0.70f * sin(a)).toFloat())
+        }
+        val h = cal.get(Calendar.HOUR) + cal.get(Calendar.MINUTE) / 60f
+        val m = cal.get(Calendar.MINUTE).toFloat()
+        fun hand(deg: Double, len: Float, w: Float, col: Int) {
+            val a = Math.toRadians(deg - 90)
+            p.color = col; p.strokeWidth = w; p.strokeCap = Paint.Cap.ROUND
+            c.drawLine(cx, cy, cx + (len * cos(a)).toFloat(), cy + (len * sin(a)).toFloat(), p)
+        }
+        hand(h * 30.0, r * 0.48f, dp(6).toFloat(), 0xFFF2F4F7.toInt())
+        hand(m * 6.0, r * 0.74f, dp(4).toFloat(), 0xFFF2F4F7.toInt())
+        p.color = accent; c.drawCircle(cx, cy, dp(5).toFloat(), p)
+
+        val x = width * 0.58f
+        p.textAlign = Paint.Align.LEFT
+        val w = weather
+        if (w != null) {
+            p.typeface = medium; p.textSize = r * 0.16f; p.color = 0xCCE7EAF0.toInt()
+            c.drawText(DateFormat.format("EEEE, MMM d", cal).toString(), x, cy - r * 0.55f, p)
+            p.typeface = Typeface.create("sans-serif-light", Typeface.NORMAL); p.textSize = r * 0.85f; p.color = 0xFFF2F4F7.toInt()
+            c.drawText("${w.temp}°", x - r * 0.04f, cy + r * 0.25f, p)
+            p.typeface = medium; p.textSize = r * 0.15f; p.color = accent
+            c.drawText(condition(w.code), x, cy + r * 0.52f, p)
+            if (w.hi != null && w.lo != null) {
+                p.color = 0x99E7EAF0.toInt()
+                c.drawText("H:${w.hi}°  L:${w.lo}°", x, cy + r * 0.75f, p)
+            }
+        } else {
+            p.typeface = medium; p.textSize = r * 0.3f; p.color = accent
+            c.drawText(DateFormat.format("EEE", cal).toString(), x, cy - r * 0.1f, p)
+            p.typeface = Typeface.create("sans-serif-light", Typeface.NORMAL); p.textSize = r * 0.7f; p.color = 0xFFF2F4F7.toInt()
+            c.drawText(DateFormat.format("d", cal).toString(), x, cy + r * 0.55f, p)
+        }
+    }
+
+    // ---------------------------------------------------------------- LCD (seven-segment)
+    private val segs = mapOf(
+        '0' to "abcdef", '1' to "bc", '2' to "abged", '3' to "abgcd", '4' to "fgbc",
+        '5' to "afgcd", '6' to "afgedc", '7' to "abc", '8' to "abcdefg", '9' to "abcdfg",
+    )
+
+    private fun segDigit(c: Canvas, ch: Char, x: Float, y: Float, w: Float, h: Float, on: Int, off: Int) {
+        val t = w * 0.17f
+        val half = h / 2f
+        fun seg(name: Char, x1: Float, y1: Float, x2: Float, y2: Float) {
+            p.color = if (segs[ch]?.contains(name) == true) on else off
+            val path = Path()
+            if (y1 == y2) { // horizontal
+                path.moveTo(x1 + t * 0.5f, y1); path.lineTo(x1 + t, y1 - t / 2); path.lineTo(x2 - t, y1 - t / 2)
+                path.lineTo(x2 - t * 0.5f, y1); path.lineTo(x2 - t, y1 + t / 2); path.lineTo(x1 + t, y1 + t / 2)
+            } else {
+                path.moveTo(x1, y1 + t * 0.5f); path.lineTo(x1 + t / 2, y1 + t); path.lineTo(x1 + t / 2, y2 - t)
+                path.lineTo(x1, y2 - t * 0.5f); path.lineTo(x1 - t / 2, y2 - t); path.lineTo(x1 - t / 2, y1 + t)
+            }
+            path.close()
+            c.drawPath(path, p)
+        }
+        val l = x + t / 2; val r = x + w - t / 2
+        seg('a', l, y, r, y)
+        seg('g', l, y + half, r, y + half)
+        seg('d', l, y + h, r, y + h)
+        seg('f', l, y, l, y + half)
+        seg('b', r, y, r, y + half)
+        seg('e', l, y + half, l, y + h)
+        seg('c', r, y + half, r, y + h)
+    }
+
+    private fun drawLcd(c: Canvas) {
+        val now = Date()
+        val digits = (DateFormat.format(if (h24()) "HH" else "h", now).toString() + DateFormat.format("mm", now)).padStart(4, ' ')
+        val dh = minOf(height * 0.36f, width * 0.15f)
+        val dw = dh * 0.52f
+        val gap = dw * 0.28f
+        val colon = dw * 0.45f
+        val total = dw * 4 + gap * 3 + colon
+        val x0 = (width - total) / 2f
+        val y0 = height * 0.40f - dh / 2f
+        val on = accent
+        val off = (accent and 0x00FFFFFF) or 0x12000000
+        c.save()
+        c.skew(-0.08f, 0f)
+        c.translate(dh * 0.04f + (height * 0.40f) * 0.08f, 0f)
+        var x = x0
+        for (i in 0..3) {
+            if (i == 2) {
+                p.color = on
+                c.drawCircle(x + colon / 2f, y0 + dh * 0.3f, dw * 0.08f, p)
+                c.drawCircle(x + colon / 2f, y0 + dh * 0.7f, dw * 0.08f, p)
+                x += colon
+            }
+            if (digits[i] != ' ') segDigit(c, digits[i], x, y0, dw, dh, on, off) else segDigit(c, '8', x, y0, dw, dh, off, off)
+            x += dw + gap
+        }
+        c.restore()
+        if (!h24()) {
+            p.typeface = bold; p.textSize = dh * 0.12f; p.color = on; p.textAlign = Paint.Align.RIGHT
+            c.drawText(DateFormat.format("a", now).toString().uppercase(), x0 - dw * 0.15f, y0 + dh * 0.2f, p)
+        }
+        // Bottom row: month.date, temperature, day.
+        val rowY = y0 + dh + dh * 0.32f
+        p.typeface = Typeface.create("monospace", Typeface.BOLD); p.textSize = dh * 0.18f; p.color = on
+        p.textAlign = Paint.Align.LEFT
+        c.drawText(DateFormat.format("M.d", now).toString(), x0, rowY, p)
+        p.textAlign = Paint.Align.CENTER
+        weather?.let { c.drawText("${it.temp}°", x0 + total / 2f, rowY, p) }
+        p.textAlign = Paint.Align.RIGHT
+        c.drawText(DateFormat.format("EEE", now).toString().uppercase(), x0 + total, rowY, p)
+        p.typeface = medium; p.textSize = dh * 0.07f; p.color = (accent and 0x00FFFFFF) or 0x99000000.toInt()
+        p.textAlign = Paint.Align.LEFT
+        c.drawText("MONTH  DATE", x0, rowY - dh * 0.21f, p)
+        p.textAlign = Paint.Align.RIGHT
+        c.drawText("DAY", x0 + total, rowY - dh * 0.21f, p)
+    }
+
     companion object {
-        const val FACES = 5
-        /** Green like the reference, then blue, amber, pink, white and a dim red for night. */
-        val COLORS = intArrayOf(0xFF8CCB8A.toInt(), 0xFF7FB2FF.toInt(), 0xFFFFC46B.toInt(), 0xFFFF8FB8.toInt(), 0xFFE9ECF1.toInt(), 0xFFB5463C.toInt())
+        const val FACES = 4
+        fun defaultColor(mode: Int) = when (mode) { 1 -> 1; 3 -> 2; else -> 0 }
+        /** Warm amber (flip default), StandBy green, cool white, blue, pink, dim red for night. */
+        val COLORS = intArrayOf(0xFFFFE3B8.toInt(), 0xFF8CCB8A.toInt(), 0xFFE9ECF1.toInt(), 0xFF7FB2FF.toInt(), 0xFFFF8FB8.toInt(), 0xFFB5463C.toInt())
     }
 }
 
