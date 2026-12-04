@@ -36,6 +36,13 @@
             app:key="orb_style"
             app:title="Orb look"
             app:useSimpleSummaryProvider="true" />
+        <ListPreference
+            app:defaultValue="large"
+            app:entries="@array/orb_sizes"
+            app:entryValues="@array/orb_size_values"
+            app:key="orb_size"
+            app:title="Orb size"
+            app:useSimpleSummaryProvider="true" />
         <EditTextPreference
             app:dialogMessage="Paste the link to the Claude chat or project you want the orb to open. On claude.ai in your browser, open the chat or project and copy the address, like https://claude.ai/project/…"
             app:key="claude_link"

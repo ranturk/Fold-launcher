@@ -14,4 +14,6 @@
     <string-array name="wp_source_values"><item>bing</item><item>wikimedia</item><item>nasa</item></string-array>
     <string-array name="orb_styles"><item>Jarvis core (from Home Assistant)</item><item>Simple glow</item></string-array>
     <string-array name="orb_style_values"><item>core</item><item>simple</item></string-array>
+    <string-array name="orb_sizes"><item>Normal</item><item>Large</item><item>Extra large</item></string-array>
+    <string-array name="orb_size_values"><item>normal</item><item>large</item><item>xl</item></string-array>
 </resources>

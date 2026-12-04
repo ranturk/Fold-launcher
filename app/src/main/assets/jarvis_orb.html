@@ -264,7 +264,7 @@ class JarvisCoreCard extends HTMLElement {
     if (!this._atlas) this._makeAtlas();
     if (t % 90 === 1) this._stats();
     const cx = w / 2, cy = h / 2;
-    const R0 = Math.min(w, h) / 4.5;
+    const R0 = Math.min(w, h) / 4.35;
     const R = R0 * (1 + 0.012 * Math.sin(t * 0.03));
     const RS = R * 1.52 * (1 + 0.06 * f);
     this._ay += 0.003 + 0.02 * f;

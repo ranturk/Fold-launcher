@@ -282,7 +282,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 repo.clearIcons()
                 needsRecreate = true
             }
-            key == "dock_count" || key == "hide_status_bar" || key == "orb_style" || key.startsWith("grid_") ||
+            key == "dock_count" || key == "hide_status_bar" || key == "orb_style" || key == "orb_size" || key.startsWith("grid_") ||
                 key.startsWith("drawer_cols") || key.startsWith("drawer_rows") -> needsRecreate = true
         }
     }
@@ -554,7 +554,12 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 orb = o
                 (o.parent as? ViewGroup)?.removeView(o)
                 // A little taller than the dock so the globe sits larger than the app icons.
-                dock.addView(o, LinearLayout.LayoutParams(0, dockH + dp(18), 1.6f).apply { gravity = Gravity.CENTER_VERTICAL })
+                val (extra, weight) = when (Prefs.sp(this).getString("orb_size", "large")) {
+                    "normal" -> Pair(18, 1.6f)
+                    "xl" -> Pair(56, 2.1f)
+                    else -> Pair(36, 1.85f)
+                }
+                dock.addView(o, LinearLayout.LayoutParams(0, dockH + dp(extra), weight).apply { gravity = Gravity.CENTER_VERTICAL })
             }
             val item = home.dock.getOrNull(i)
             val v = item?.let { viewForItem(it, Source.DOCK, i) } ?: View(this).apply {
