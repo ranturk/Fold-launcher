@@ -496,7 +496,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val page = home.pages.getOrNull(index) ?: return cl
         for (item in page) {
             val v = viewForItem(item, Source.HOME, index) ?: continue
-            cl.addCell(v, item.x, item.y, item.w, item.h)
+            val cell = if (item.type == Item.WIDGET || item.type == Item.MEDIA) cardFor(item, v) else v
+            cl.addCell(cell, item.x, item.y, item.w, item.h)
         }
         return cl
     }
@@ -621,16 +622,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         for (item in feed) {
             val v = viewForItem(item, Source.HOME, pos) ?: continue
             if (item.type == Item.WIDGET || item.type == Item.MEDIA) {
-                // Floating rounded card with a small gap, so cards can sit close together.
-                val slot = FrameLayout(this).apply { setPadding(dp(3), dp(3), dp(3), dp(3)); clipToPadding = false }
-                val card = FrameLayout(this)
-                card.background = rounded(0x2E0E1116, dp(24).toFloat())
-                card.clipToOutline = true
-                card.elevation = dp(4).toFloat()
-                card.addView(v, FrameLayout.LayoutParams(MATCH, MATCH))
-                slot.addView(card, FrameLayout.LayoutParams(MATCH, MATCH))
-                slot.setOnLongClickListener { v.performLongClick() }
-                cl.addCell(slot, item.x, item.y, item.w, item.h)
+                cl.addCell(cardFor(item, v), item.x, item.y, item.w, item.h)
             } else {
                 cl.addCell(v, item.x, item.y, item.w, item.h)
             }
@@ -647,6 +639,43 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(16), dp(12), dp(16), 0) })
         scroll.addView(col, FrameLayout.LayoutParams(MATCH, WRAP))
         return scroll
+    }
+
+    /** Floating rounded card around a widget, in the item's chosen style. */
+    private fun cardFor(item: Item, v: View): View {
+        val slot = FrameLayout(this).apply { setPadding(dp(3), dp(3), dp(3), dp(3)); clipToPadding = false }
+        val card = FrameLayout(this)
+        when (item.style ?: "glass") {
+            "clear" -> {
+                card.background = rounded(0x00000000, dp(24).toFloat())
+            }
+            "solid" -> {
+                card.background = rounded(0xF21A1E25.toInt(), dp(24).toFloat())
+                card.elevation = dp(6).toFloat()
+            }
+            "light" -> {
+                card.background = rounded(0x33FFFFFF, dp(24).toFloat())
+                card.elevation = dp(2).toFloat()
+            }
+            else -> {
+                card.background = rounded(0x2E0E1116, dp(24).toFloat())
+                card.elevation = dp(4).toFloat()
+            }
+        }
+        card.clipToOutline = true
+        card.addView(v, FrameLayout.LayoutParams(MATCH, MATCH))
+        slot.addView(card, FrameLayout.LayoutParams(MATCH, MATCH))
+        slot.setOnLongClickListener { v.performLongClick() }
+        return slot
+    }
+
+    private fun styleMenu(item: Item) {
+        menu("Card style", listOf(
+            opt("Dark glass") { item.style = "glass"; saveAndRefresh() },
+            opt("Light glass") { item.style = "light"; saveAndRefresh() },
+            opt("Solid") { item.style = "solid"; saveAndRefresh() },
+            opt("Clear (widget's own look)") { item.style = "clear"; saveAndRefresh() },
+        ))
     }
 
     private fun feedMenu(right: Boolean, cx: Int, cy: Int) {
@@ -1469,7 +1498,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             textSize = dp(15).toFloat()
             typeface = android.graphics.Typeface.DEFAULT_BOLD
         }
-        private var mode = 0 // 0 none, 1-4 resize handle, 5 move
+        private var mode = 0 // 0 none, 1-4 resize handle, 5 move, 6 scroll/swipe
+        private var lastY = 0f
         private var downX = 0f
         private var downY = 0f
         private var startX = 0
@@ -1548,19 +1578,44 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                         if (mode == 0 && b.contains(e.x, e.y)) mode = 5
                     }
                     if (mode == 0) {
-                        // Pick whatever is under the finger.
+                        // Pick whatever is under the finger; on empty space, drag to scroll instead.
                         val g = grid()
-                        item = g?.items?.firstOrNull { rectOf(it)?.contains(e.x, e.y) == true }
-                        if (item != null) mode = 5
+                        val hit = g?.items?.firstOrNull { rectOf(it)?.contains(e.x, e.y) == true }
+                        if (hit != null) {
+                            item = hit
+                            mode = 5
+                        } else {
+                            mode = 6
+                        }
                         invalidate()
                     }
+                    lastY = e.y
                     item?.let { startX = it.x; startY = it.y }
                 }
                 MotionEvent.ACTION_MOVE -> when (mode) {
                     in 1..4 -> resizeTo(e.x, e.y)
                     5 -> moveBy(e.x - downX, e.y - downY, e.y)
+                    6 -> {
+                        (layout()?.parent?.parent as? ScrollView)?.scrollBy(0, (lastY - e.y).toInt())
+                        lastY = e.y
+                        invalidate()
+                    }
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> mode = 0
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (mode == 6 && e.actionMasked == MotionEvent.ACTION_UP) {
+                        val dx = e.x - downX
+                        val dy = e.y - downY
+                        if (abs(dx) > dp(80) && abs(dx) > abs(dy) * 1.5f) {
+                            item = null
+                            pager.setCurrentItem((pager.currentItem + if (dx < 0) 1 else -1).coerceIn(0, pagerCount() - 1), true)
+                            postInvalidateDelayed(350)
+                        } else if (abs(dx) < slop && abs(dy) < slop) {
+                            item = null
+                            invalidate()
+                        }
+                    }
+                    mode = 0
+                }
             }
             return true
         }
@@ -1745,7 +1800,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     )
 
     private fun widgetOptions(item: Item): List<Pair<String, () -> Unit>> {
-        val opts = mutableListOf(opt("Move or resize") { showResize(item) })
+        val opts = mutableListOf(opt("Move or resize") { showResize(item) }, opt("Card style…") { styleMenu(item) })
         if (widgets.awm.getAppWidgetInfo(item.widgetId)?.configure != null) {
             opts += opt("Widget settings") { widgets.reconfigure(item.widgetId) }
         }

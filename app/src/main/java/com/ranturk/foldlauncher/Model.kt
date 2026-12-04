@@ -16,6 +16,7 @@ class Item(
     var y: Int = 0,
     var w: Int = 1,
     var h: Int = 1,
+    var style: String? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("type", type)
@@ -24,6 +25,7 @@ class Item(
         title?.let { put("title", it) }
         put("apps", JSONArray().apply { apps.forEach { put(it) } })
         put("x", x); put("y", y); put("w", w); put("h", h)
+        style?.let { put("style", it) }
     }
 
     companion object {
@@ -45,6 +47,7 @@ class Item(
                 title = if (o.has("title")) o.getString("title") else null,
                 apps = list,
                 x = o.optInt("x"), y = o.optInt("y"), w = o.optInt("w", 1), h = o.optInt("h", 1),
+                style = if (o.has("style")) o.getString("style") else null,
             )
         }
     }
