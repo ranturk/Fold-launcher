@@ -496,7 +496,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val page = home.pages.getOrNull(index) ?: return cl
         for (item in page) {
             val v = viewForItem(item, Source.HOME, index) ?: continue
-            val cell = if (item.type == Item.WIDGET || item.type == Item.MEDIA) cardFor(item, v) else v
+            val cell = if (item.type in Item.CARDS) cardFor(item, v) else v
             cl.addCell(cell, item.x, item.y, item.w, item.h)
         }
         return cl
@@ -556,6 +556,26 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 orbView?.onLongPress = { start(box) }
                 box.setOnLongClickListener { start(it); true }
                 box
+            }
+            Item.INBOX, Item.CALENDAR, Item.WEATHER, Item.HA -> {
+                val tile: View = when (item.type) {
+                    Item.INBOX -> InboxTile(this)
+                    Item.CALENDAR -> CalendarTile(this) { askPermission(android.Manifest.permission.READ_CALENDAR) }
+                    Item.WEATHER -> WeatherClockTile(this) { askPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) }
+                    else -> HaTile(this, item.key ?: "", item.title ?: item.key ?: "Device")
+                }
+                tile.setOnLongClickListener {
+                    startDrag(it, DragSrc.HOME, item, null, index)
+                    val opts = mutableListOf(
+                        opt("Move or resize") { showResize(item) },
+                        opt("Card style…") { styleMenu(item) },
+                    )
+                    if (item.type == Item.HA) opts += opt("Change device…") { chooseHaEntity { id, name -> item.key = id; item.title = name; saveAndRefresh() } }
+                    opts += opt("Remove") { removeEverywhere(item); saveAndRefresh() }
+                    showPopup(viewRect(it), null, opts)
+                    true
+                }
+                tile
             }
             Item.MEDIA -> NowPlayingCard(this, onShowChanged = {}, onOpen = { p -> openMediaPlayer(p) }, persistent = true).apply {
                 setOnLongClickListener {
@@ -621,7 +641,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
         for (item in feed) {
             val v = viewForItem(item, Source.HOME, pos) ?: continue
-            if (item.type == Item.WIDGET || item.type == Item.MEDIA) {
+            if (item.type in Item.CARDS) {
                 cl.addCell(cardFor(item, v), item.x, item.y, item.w, item.h)
             } else {
                 cl.addCell(v, item.x, item.y, item.w, item.h)
@@ -693,11 +713,83 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             opt("Edit layout") { showResize(null) },
             opt("Add widget") { pickWidget(WidgetController.Target(feed = true, cx = cx, cy = cy, right = right)) },
             opt("Add app…") { pickApp { k -> place(Item.app(k), FEED_SCALE, FEED_SCALE) } },
+            opt("Add Fold widget…") { foldWidgetMenu(if (right) pagerCount() - 1 else 0, cx, cy) },
             opt("Add media player") { place(Item(Item.MEDIA), min(fc, FEED_SCALE * 4), FEED_SCALE * 2) },
         )
         if (!hasJarvis()) opts += opt("Add Jarvis") { place(Item(Item.JARVIS), FEED_SCALE * 2, FEED_SCALE * 2) }
         opts += opt("Launcher settings") { startActivity(Intent(this, SettingsActivity::class.java)) }
         showPopup(touchRect(), null, opts)
+    }
+
+    /** The launcher's own glass widgets. Sizes are in home-screen cells (widget pages use finer cells). */
+    private fun foldWidgetMenu(pos: Int, cx: Int, cy: Int) {
+        val g = gridAt(pos) ?: return
+        fun place(item: Item, w: Int, h: Int) {
+            val sw = (w * g.scale).coerceAtMost(g.cols)
+            val sh = h * g.scale
+            val spot = if (cx >= 0 && fits(g.items, min(cx, g.cols - sw), cy, sw, sh, null, g.maxRows, g.cols)) {
+                Pair(min(cx, g.cols - sw), cy)
+            } else {
+                findSpotIn(g.items, sw, sh, g.maxRows, g.cols)
+            }
+            if (spot == null) {
+                toast("No room on this page")
+                return
+            }
+            item.x = spot.first; item.y = spot.second; item.w = sw; item.h = sh
+            g.items.add(item)
+            saveAndRefresh()
+        }
+        val wide = min(cols, 4)
+        menu("Add Fold widget", listOf(
+            opt("Inbox") { place(Item(Item.INBOX), wide, 2) },
+            opt("Calendar") { place(Item(Item.CALENDAR), wide, 2) },
+            opt("Weather & clock") {
+                place(Item(Item.WEATHER), wide, 1)
+                askPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+            },
+            opt("Home Assistant device") {
+                chooseHaEntity { id, name -> place(Item(Item.HA, key = id, title = name), 2, 1) }
+            },
+            opt("Media player") { place(Item(Item.MEDIA), wide, 1) },
+        ))
+    }
+
+    private fun chooseHaEntity(onPick: (String, String) -> Unit) {
+        if (!HomeAssistant.configured(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("Connect Home Assistant")
+                .setMessage("Add your Home Assistant address and a long-lived token in Launcher settings › Jarvis, then try again.")
+                .setPositiveButton("Open settings") { _, _ -> startActivity(Intent(this, SettingsActivity::class.java)) }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        toast("Loading your devices…")
+        val app = applicationContext
+        thread {
+            val list = HaTile.list(app)
+            runOnUiThread {
+                if (list.isNullOrEmpty()) {
+                    toast("Couldn't load devices from Home Assistant")
+                    return@runOnUiThread
+                }
+                val labels: Array<CharSequence> = list.map<Pair<String, String>, CharSequence> { "${it.second}  ·  ${it.first.substringBefore('.')}" }.toTypedArray()
+                AlertDialog.Builder(this)
+                    .setTitle("Choose a device")
+                    .setItems(labels) { _, w -> onPick(list[w].first, list[w].second) }
+                    .show()
+            }
+        }
+    }
+
+    private fun askPermission(perm: String) {
+        if (checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(perm), REQ_PERM)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_PERM) refreshPages()
     }
 
     private fun hasJarvis() = allGrids().any { g -> g.items.any { it.type == Item.JARVIS } }
@@ -1851,6 +1943,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         if (home.pages.size > 1 && home.pages.getOrNull(page)?.isEmpty() == true) {
             opts += opt("Remove this page") { home.pages.removeAt(page); saveAndRefresh() }
         }
+        opts.add(2, opt("Add Fold widget…") { foldWidgetMenu(page + 1, cx, cy) })
         if (!hasJarvis()) opts += opt("Add Jarvis") {
             val p = home.pages.getOrNull(page) ?: return@opt
             val spot = if (fits(p, cx, cy, 2, 2, null)) Pair(cx, cy) else findSpot(page, 2, 2)
@@ -2558,6 +2651,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         private const val ZONE_HOT = 0xF2E5484D.toInt()
         private const val CLAUDE_PKG = "com.anthropic.claude"
         private const val FEED_SCALE = 3
+        private const val REQ_PERM = 301
         private const val FEED_ROWS = 80 * FEED_SCALE
         private const val REQ_PHOTO = 201
     }

@@ -23,6 +23,47 @@ object HomeAssistant {
         conversationId = null
     }
 
+    private fun base(c: Context): Pair<String, String>? {
+        val sp = Prefs.sp(c)
+        var base = (sp.getString("ha_url", "") ?: "").trim().trimEnd('/')
+        val token = (sp.getString("ha_token", "") ?: "").trim()
+        if (base.isEmpty() || token.isEmpty()) return null
+        if (!base.startsWith("http")) base = "https://$base"
+        return base to token
+    }
+
+    /** GET a Home Assistant API path; null on any failure. Blocking. */
+    fun get(c: Context, path: String): String? {
+        val (b, t) = base(c) ?: return null
+        return try {
+            val conn = URL("$b$path").openConnection() as HttpURLConnection
+            conn.connectTimeout = 8000
+            conn.readTimeout = 12000
+            conn.setRequestProperty("Authorization", "Bearer $t")
+            if (conn.responseCode !in 200..299) null else conn.inputStream.bufferedReader().use { it.readText() }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Call a Home Assistant service on one entity. Blocking. */
+    fun service(c: Context, domain: String, service: String, entityId: String): Boolean {
+        val (b, t) = base(c) ?: return false
+        return try {
+            val conn = URL("$b/api/services/$domain/$service").openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = 8000
+            conn.readTimeout = 12000
+            conn.setRequestProperty("Authorization", "Bearer $t")
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.outputStream.use { it.write(JSONObject().put("entity_id", entityId).toString().toByteArray()) }
+            conn.responseCode in 200..299
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     fun process(c: Context, text: String): Reply {
         val sp = Prefs.sp(c)
         var base = (sp.getString("ha_url", "") ?: "").trim().trimEnd('/')

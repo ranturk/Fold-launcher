@@ -34,6 +34,11 @@ class Item(
         const val WIDGET = "widget"
         const val JARVIS = "jarvis"
         const val MEDIA = "media"
+        const val INBOX = "inbox"
+        const val CALENDAR = "calendar"
+        const val WEATHER = "weather"
+        const val HA = "ha"
+        val CARDS = setOf(WIDGET, MEDIA, INBOX, CALENDAR, WEATHER, HA)
 
         fun app(key: String) = Item(APP, key = key)
 
