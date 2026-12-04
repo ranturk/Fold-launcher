@@ -84,6 +84,18 @@ class AppRepository(private val ctx: Context) {
         return cs?.newDrawable(ctx.resources)?.mutate() ?: e.info.getBadgedIcon(0)
     }
 
+    /** The app's one-colour "themed icon" glyph (Android 13+), tinted white, or null if it has none. */
+    fun mono(key: String): Drawable? {
+        if (android.os.Build.VERSION.SDK_INT < 33) return null
+        val e = apps[key] ?: return null
+        return try {
+            val d = e.info.getIcon(0) as? android.graphics.drawable.AdaptiveIconDrawable ?: return null
+            d.monochrome?.mutate()?.apply { setTint(android.graphics.Color.WHITE) }
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
     fun label(key: String) = apps[key]?.label ?: ""
 
     fun sortedKeys(): List<String> = apps.values.sortedBy { it.label.lowercase() }.map { it.key }

@@ -38,6 +38,7 @@ class Item(
         const val CALENDAR = "calendar"
         const val WEATHER = "weather"
         const val HA = "ha"
+        const val LABEL = "label"
         val CARDS = setOf(WIDGET, MEDIA, INBOX, CALENDAR, WEATHER, HA)
 
         fun app(key: String) = Item(APP, key = key)

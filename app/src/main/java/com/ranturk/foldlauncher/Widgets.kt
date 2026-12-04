@@ -24,6 +24,9 @@ class LauncherWidgetHost(ctx: Context, id: Int) : AppWidgetHost(ctx, id) {
 
 /** Widget view that still lets you long-press it (to move, resize or remove) without breaking its own taps. */
 class LauncherWidgetView(ctx: Context) : AppWidgetHostView(ctx) {
+    // Fill the card edge to edge; the card itself provides the spacing.
+    override fun setPadding(left: Int, top: Int, right: Int, bottom: Int) = super.setPadding(0, 0, 0, 0)
+
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
     private var downX = 0f
     private var downY = 0f

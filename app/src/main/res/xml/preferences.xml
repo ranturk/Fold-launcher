@@ -103,6 +103,11 @@
             app:defaultValue="true"
             app:key="badges"
             app:title="Notification badges" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:key="bubble_apps"
+            app:summary="Apps on widget pages become bold colour bubbles, and wide apps become pills, like MUR Launcher"
+            app:title="Bold app bubbles" />
         <Preference
             app:key="badge_access"
             app:summary="Turn on notification access for Fold Launcher so badges can count notifications"

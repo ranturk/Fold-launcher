@@ -55,18 +55,53 @@ class IconView(ctx: Context, showLabel: Boolean, iconSize: Int) : LinearLayout(c
         contentDescription = text
     }
 
-    /** Wide "pill" look: icon on the left, name beside it, on a soft colour taken from the icon. */
-    fun makePill(color: Int) {
+    private var bubble = false
+    private var glyph = false
+
+    /**
+     * Round "bubble" look (circle when square, capsule when stretched): a bold colour from the icon
+     * with the app's white themed glyph in the middle. Fills its whole cell.
+     */
+    fun makeBubble(color: Int, mono: Drawable?) {
+        bubble = true
+        glyph = mono != null
+        if (mono != null) image.setImageDrawable(mono)
+        image.scaleType = ImageView.ScaleType.FIT_CENTER
+        if (label.parent != null) removeView(label)
+        background = android.graphics.drawable.InsetDrawable(rounded(color, dp(999).toFloat()), dp(3))
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        super.onSizeChanged(w, h, ow, oh)
+        if (!bubble) return
+        val s = ((min(w, h) - dp(6)) * if (glyph) 0.95f else 0.62f).toInt()
+        val lp = image.layoutParams
+        if (s > 0 && lp.width != s) {
+            lp.width = s
+            lp.height = s
+            post { image.layoutParams = lp }
+        }
+    }
+
+    /** Wide "pill" look: a bold colour from the icon, the glyph in a darker circle, the name beside it. */
+    fun makePill(color: Int, mono: Drawable? = null) {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
         val inset = dp(6)
         setPadding(inset * 2, inset, inset * 3, inset)
-        val pad = dp(5)
-        background = android.graphics.drawable.InsetDrawable(rounded(color, dp(40).toFloat()), pad)
+        val pad = dp(3)
+        background = android.graphics.drawable.InsetDrawable(rounded(color, dp(999).toFloat()), pad)
         (image.layoutParams as LayoutParams).apply {
             width = (width * 0.82f).toInt()
             height = width
             marginStart = pad
+        }
+        if (mono != null) {
+            image.setImageDrawable(mono)
+            image.background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(0x33000000)
+            }
         }
         if (label.parent == null) addView(label)
         label.layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) }
@@ -269,6 +304,16 @@ class OrbView(ctx: Context) : View(ctx) {
         anim.cancel()
         super.onDetachedFromWindow()
     }
+}
+
+/** A bright, saturated colour from an icon, for bubbles and pills. */
+fun vividColor(d: Drawable?): Int {
+    val base = iconColor(d)
+    val hsv = FloatArray(3)
+    Color.colorToHSV(base, hsv)
+    if (hsv[1] > 0.12f) hsv[1] = hsv[1].coerceIn(0.5f, 0.85f)
+    hsv[2] = hsv[2].coerceIn(0.6f, 0.9f)
+    return Color.HSVToColor(hsv) or (0xFF shl 24)
 }
 
 /** A rich, slightly darkened colour from an icon, for app pills. */
