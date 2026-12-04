@@ -82,7 +82,10 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
                 // Cancel whatever was handling the touch (an icon, the page scroller), then own the gesture.
                 val cancel = MotionEvent.obtain(ev)
                 cancel.action = MotionEvent.ACTION_CANCEL
+                // This cancel is only for the views underneath; it must not end the drag itself.
+                cancelling = true
                 super.dispatchTouchEvent(cancel)
+                cancelling = false
                 cancel.recycle()
                 stolen = true
             }
@@ -108,7 +111,10 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
     private var mode = NONE
     private var vt: VelocityTracker? = null
 
+    private var cancelling = false
+
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (cancelling) return false
         if (callback?.isItemDragging() == true) {
             callback?.onItemDrag(ev.actionMasked, ev.x, ev.y)
             return true
@@ -133,6 +139,7 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
     }
 
     override fun onTouchEvent(ev: MotionEvent): Boolean {
+        if (cancelling) return true
         if (callback?.isItemDragging() == true) {
             callback?.onItemDrag(ev.actionMasked, ev.x, ev.y)
             return true
