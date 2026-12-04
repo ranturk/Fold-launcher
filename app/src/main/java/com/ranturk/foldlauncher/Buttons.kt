@@ -121,7 +121,7 @@ class MailCard(ctx: Context, private val repo: AppRepository, private val pkg: S
     private val count = TextView(ctx)
     private val appKey = repo.apps.keys.firstOrNull { it.startsWith("$pkg/") }
     private val base = vividColor(appKey?.let { repo.icon(it) })
-    private val listener = { main.post { show(false) } }
+    private val listener: () -> Unit = { main.post { show(false) } }
     private val cycle = object : Runnable {
         override fun run() {
             if (mails().size > 1) { idx = (idx + 1) % mails().size; show(true) }
