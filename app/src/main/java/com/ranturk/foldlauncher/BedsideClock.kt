@@ -43,6 +43,7 @@ class BedsideClockActivity : Activity() {
     private lateinit var face: StandByFace
     private lateinit var status: TextView
     private lateinit var apps: LinearLayout
+    private lateinit var info: TextView
     private lateinit var dots: LinearLayout
     private lateinit var haPanel: LinearLayout
     private var levelIdx = 1
@@ -51,6 +52,7 @@ class BedsideClockActivity : Activity() {
     private val tick = object : Runnable {
         override fun run() {
             face.invalidate()
+            updateInfo()
             val delay = if (face.mode == 1) 1000L else 1000L * (60 - (System.currentTimeMillis() / 1000 % 60)).coerceAtLeast(1)
             if (System.currentTimeMillis() / 60000 % 1 == 0L) drift()
             main.postDelayed(this, delay)
@@ -75,7 +77,7 @@ class BedsideClockActivity : Activity() {
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         face = StandByFace(this).apply {
-            mode = sp.getInt("clock_face", 0)
+            mode = sp.getInt("clock_face", 0).coerceIn(0, StandByFace.FACES - 1)
             colorIdx = sp.getInt("clock_color", 0)
             weather = readWeather()
         }
@@ -89,8 +91,18 @@ class BedsideClockActivity : Activity() {
         root.addView(status, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
             setMargins(dp(28), 0, 0, dp(20))
         })
+        // Same information on every face: date, weather and next alarm, then notification icons, bottom right.
+        val corner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
+        info = TextView(this).apply {
+            textSize = 14f
+            setTextColor(0xCCE7EAF0.toInt())
+            gravity = Gravity.END
+            setLineSpacing(dp(3).toFloat(), 1f)
+        }
+        corner.addView(info)
         apps = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
-        root.addView(apps, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
+        corner.addView(apps, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        root.addView(corner, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
             setMargins(0, 0, dp(28), dp(20))
         })
         dots = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
@@ -132,7 +144,8 @@ class BedsideClockActivity : Activity() {
                 if (kotlin.math.abs(vy) > kotlin.math.abs(vx)) {
                     if (vy < 0) showHa() else hideHa()
                 } else {
-                    face.mode = (face.mode + (if (vx < 0) 1 else 2)) % 3
+                    val n = StandByFace.FACES
+                    face.mode = (face.mode + (if (vx < 0) 1 else n - 1)) % n
                     Prefs.sp(this@BedsideClockActivity).edit().putInt("clock_face", face.mode).apply()
                     face.alpha = 0f
                     face.animate().alpha(1f).setDuration(350).start()
@@ -170,6 +183,17 @@ class BedsideClockActivity : Activity() {
         super.onPause()
     }
 
+    private fun updateInfo() {
+        val now = Date()
+        val h24 = DateFormat.is24HourFormat(this)
+        val lines = mutableListOf(DateFormat.format("EEEE, MMMM d", now).toString() + (face.weather?.let { "  ·  $it" } ?: ""))
+        val next = getSystemService(AlarmManager::class.java)?.nextAlarmClock
+        if (next != null && next.triggerTime - System.currentTimeMillis() < 24 * 3600_000L) {
+            lines += "Alarm " + DateFormat.format(if (h24) "HH:mm" else "h:mm a", next.triggerTime)
+        }
+        info.text = lines.joinToString("\n")
+    }
+
     private fun drift() {
         face.translationX = Random.nextInt(-dp(8), dp(8)).toFloat()
         face.translationY = Random.nextInt(-dp(8), dp(8)).toFloat()
@@ -177,7 +201,7 @@ class BedsideClockActivity : Activity() {
 
     private fun updateDots() {
         dots.removeAllViews()
-        for (i in 0 until 3) dots.addView(android.view.View(this).apply {
+        for (i in 0 until StandByFace.FACES) dots.addView(android.view.View(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(if (i == face.mode) 0x99FFFFFF.toInt() else 0x33FFFFFF); cornerRadius = dp(4).toFloat()
             }
@@ -289,186 +313,184 @@ class BedsideClockActivity : Activity() {
     }
 }
 
-/** Draws the three StandBy faces, each sized to fit the screen. */
+/**
+ * The clock faces. Each shows only the time (the activity adds date, alarm, weather, battery and
+ * notifications around it) and sizes itself to fit, using about 80% of the screen.
+ *  0 Bold   1 Flip (hours, minutes, seconds, with real flips)   2 Thin   3 Stacked   4 Two-tone
+ */
 class StandByFace(ctx: Context) : android.view.View(ctx) {
     var mode = 0
     var colorIdx = 0
     var weather: String? = null
     private val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-    private val heavy = Typeface.create("sans-serif-black", Typeface.NORMAL)
     private val condensed = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+    private val thin = Typeface.create("sans-serif-thin", Typeface.NORMAL)
     private val light = Typeface.create("sans-serif-light", Typeface.NORMAL)
     private val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-
-    override fun onDraw(c: android.graphics.Canvas) {
-        when (mode) {
-            1 -> drawAnalog(c)
-            2 -> drawFlip(c)
-            else -> drawDigital(c)
-        }
-    }
+    private val black = Typeface.create("sans-serif-black", Typeface.NORMAL)
 
     private val accent get() = COLORS[colorIdx]
     private fun h24() = DateFormat.is24HourFormat(context)
+    private fun hh(now: Date) = DateFormat.format(if (h24()) "HH" else "h", now).toString()
+    private fun mm(now: Date) = DateFormat.format("mm", now).toString()
 
-    private fun fitText(text: String, maxW: Float, maxH: Float, tf: Typeface): Float {
+    // Usable box: a bit smaller than the screen, leaving room for the info corner.
+    private val boxW get() = width * 0.80f
+    private val boxH get() = height * 0.56f
+    private val boxCy get() = height * 0.44f
+
+    override fun onDraw(c: android.graphics.Canvas) {
+        p.letterSpacing = 0f
+        p.textAlign = android.graphics.Paint.Align.CENTER
+        p.style = android.graphics.Paint.Style.FILL
+        when (mode) {
+            1 -> drawFlip(c)
+            2 -> drawSingle(c, thin, 0xFFE9ECF1.toInt(), 0.02f)
+            3 -> drawStacked(c)
+            4 -> drawTwoTone(c)
+            else -> drawSingle(c, condensed, accent, -0.03f)
+        }
+    }
+
+    private fun fit(text: String, maxW: Float, maxH: Float, tf: Typeface, spacing: Float = 0f): Float {
         p.typeface = tf
+        p.letterSpacing = spacing
         p.textSize = 100f
         val w = p.measureText(text)
         val fm = p.fontMetrics
-        val h = fm.descent - fm.ascent
+        // Digits only use cap height, not the full line.
+        val h = -fm.ascent * 0.78f
         return minOf(100f * maxW / w, 100f * maxH / h)
     }
 
-    /** Big bold digits, with day, weather and alarm in a small column on the right. */
-    private fun drawDigital(c: android.graphics.Canvas) {
+    private fun drawCentered(c: android.graphics.Canvas, t: String, cx: Float, cy: Float) {
+        val bounds = android.graphics.Rect()
+        p.getTextBounds(t, 0, t.length, bounds)
+        c.drawText(t, cx, cy - bounds.exactCenterY(), p)
+    }
+
+    private fun drawSingle(c: android.graphics.Canvas, tf: Typeface, color: Int, spacing: Float) {
         val now = Date()
-        val t = DateFormat.format(if (h24()) "HH:mm" else "h:mm", now).toString()
-        val side = width * 0.18f
-        val areaW = width * 0.88f - side
-        val size = fitText(t, areaW, height * 0.62f, condensed)
-        p.typeface = condensed; p.textSize = size; p.color = accent
-        p.textAlign = android.graphics.Paint.Align.LEFT
-        p.letterSpacing = -0.03f
-        val tw = p.measureText(t)
-        val total = tw + dp(28) + side
-        val x0 = (width - total) / 2f
-        val cy = height / 2f
-        val base = cy - (p.descent() + p.ascent()) / 2f
-        c.drawText(t, x0, base, p)
-        p.letterSpacing = 0f
-        val sx = x0 + tw + dp(28)
-        p.typeface = medium
-        p.textSize = size * 0.11f
-        p.color = 0xFFE7EAF0.toInt()
-        val day = DateFormat.format("EEE d", now).toString().uppercase()
-        val top = base + p.ascent() * 0f - size * 0.62f
-        c.drawText(day, sx, base - size * 0.6f, p)
-        weather?.let { c.drawText(it, sx, base - size * 0.6f + p.textSize * 1.25f, p) }
-        if (!h24()) {
-            p.color = 0x99E7EAF0.toInt()
-            c.drawText(DateFormat.format("a", now).toString(), sx, base - size * 0.6f + p.textSize * 2.5f, p)
-        }
-        val next = context.getSystemService(AlarmManager::class.java)?.nextAlarmClock
-        if (next != null && next.triggerTime - System.currentTimeMillis() < 24 * 3600_000L) {
-            p.color = accent
-            c.drawText("⏰ " + DateFormat.format(if (h24()) "HH:mm" else "h:mm a", next.triggerTime), sx, base, p)
-        }
-        if (top < 0) Unit
+        val t = hh(now) + ":" + mm(now)
+        p.textSize = fit(t, boxW, boxH, tf, spacing)
+        p.typeface = tf; p.letterSpacing = spacing; p.color = color
+        drawCentered(c, t, width / 2f, boxCy)
     }
 
-    /** Analog clock on the left, this month's calendar on the right. */
-    private fun drawAnalog(c: android.graphics.Canvas) {
-        val cal = java.util.Calendar.getInstance()
-        val half = width / 2f
-        val r = minOf(half * 0.78f, height * 0.40f)
-        val cx = half / 2f + dp(8)
-        val cy = height / 2f
-        p.style = android.graphics.Paint.Style.FILL
-        p.color = 0xFF16181C.toInt()
-        c.drawCircle(cx, cy, r, p)
-        // ticks and numbers
-        p.textAlign = android.graphics.Paint.Align.CENTER
-        for (i in 0 until 60) {
-            val a = Math.toRadians(i * 6.0 - 90)
-            val outer = r * 0.96f
-            val inner = if (i % 5 == 0) r * 0.86f else r * 0.91f
-            p.color = if (i % 5 == 0) 0xFFE7EAF0.toInt() else 0x66E7EAF0
-            p.strokeWidth = if (i % 5 == 0) dp(2).toFloat() else dp(1).toFloat()
-            c.drawLine(cx + (inner * Math.cos(a)).toFloat(), cy + (inner * Math.sin(a)).toFloat(), cx + (outer * Math.cos(a)).toFloat(), cy + (outer * Math.sin(a)).toFloat(), p)
-        }
-        p.typeface = medium
-        p.textSize = r * 0.16f
-        p.color = 0xFFE7EAF0.toInt()
-        for (n in 1..12) {
-            val a = Math.toRadians(n * 30.0 - 90)
-            val rr = r * 0.70f
-            c.drawText("$n", cx + (rr * Math.cos(a)).toFloat(), cy + (rr * Math.sin(a)).toFloat() - (p.descent() + p.ascent()) / 2f, p)
-        }
-        val h = cal.get(java.util.Calendar.HOUR) + cal.get(java.util.Calendar.MINUTE) / 60f
-        val m = cal.get(java.util.Calendar.MINUTE) + cal.get(java.util.Calendar.SECOND) / 60f
-        val s = cal.get(java.util.Calendar.SECOND)
-        fun hand(angleDeg: Double, len: Float, w: Float, color: Int) {
-            val a = Math.toRadians(angleDeg - 90)
-            p.color = color; p.strokeWidth = w; p.strokeCap = android.graphics.Paint.Cap.ROUND
-            c.drawLine(cx, cy, cx + (len * Math.cos(a)).toFloat(), cy + (len * Math.sin(a)).toFloat(), p)
-        }
-        hand(h * 30.0, r * 0.48f, dp(6).toFloat(), 0xFFF2F4F7.toInt())
-        hand(m * 6.0, r * 0.74f, dp(4).toFloat(), 0xFFF2F4F7.toInt())
-        hand(s * 6.0, r * 0.82f, dp(2).toFloat(), 0xFFFF8A3D.toInt())
-        p.color = 0xFFFF8A3D.toInt(); c.drawCircle(cx, cy, dp(5).toFloat(), p)
+    /** Hours on top of minutes, big and heavy, like StandBy's stacked style. */
+    private fun drawStacked(c: android.graphics.Canvas) {
+        val now = Date()
+        val h = hh(now).padStart(2, '0')
+        val m = mm(now)
+        val size = fit("88", boxW, height * 0.36f, black, -0.04f)
+        p.typeface = black; p.textSize = size; p.letterSpacing = -0.04f
+        p.color = accent
+        drawCentered(c, h, width / 2f, boxCy - size * 0.40f)
+        p.color = 0xFFE9ECF1.toInt()
+        drawCentered(c, m, width / 2f, boxCy + size * 0.40f)
+    }
 
-        // calendar
-        val left = half + dp(12)
-        val colW = (half - dp(40)) / 7f
-        val rowH = minOf(colW * 0.9f, height * 0.09f)
-        val month = DateFormat.format("MMMM", cal).toString().uppercase()
+    /** Hours in your colour, minutes in white. */
+    private fun drawTwoTone(c: android.graphics.Canvas) {
+        val now = Date()
+        val h = hh(now); val m = mm(now)
+        val t = "$h:$m"
+        p.textSize = fit(t, boxW, boxH, medium, -0.02f)
+        p.typeface = medium; p.letterSpacing = -0.02f
+        val wH = p.measureText("$h:")
+        val wAll = p.measureText(t)
+        val x0 = (width - wAll) / 2f
+        val bounds = android.graphics.Rect()
+        p.getTextBounds(t, 0, t.length, bounds)
+        val y = boxCy - bounds.exactCenterY()
         p.textAlign = android.graphics.Paint.Align.LEFT
-        p.typeface = medium
-        p.textSize = rowH * 0.5f
-        p.color = 0xFFFF5A4E.toInt()
-        val calTop = cy - rowH * 4f
-        c.drawText(month, left + colW * 0.2f, calTop, p)
-        p.textAlign = android.graphics.Paint.Align.CENTER
-        p.textSize = rowH * 0.42f
-        val first = (cal.clone() as java.util.Calendar).apply { set(java.util.Calendar.DAY_OF_MONTH, 1) }
-        val startCol = (first.get(java.util.Calendar.DAY_OF_WEEK) - 1)
-        val days = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
-        val today = cal.get(java.util.Calendar.DAY_OF_MONTH)
-        "SMTWTFS".forEachIndexed { i, ch ->
-            p.color = 0x99E7EAF0.toInt()
-            c.drawText(ch.toString(), left + colW * (i + 0.5f), calTop + rowH, p)
-        }
-        for (d in 1..days) {
-            val idx = startCol + d - 1
-            val x = left + colW * (idx % 7 + 0.5f)
-            val y = calTop + rowH * (2 + idx / 7)
-            if (d == today) {
-                p.color = 0xFFFF5A4E.toInt()
-                c.drawCircle(x, y + (p.ascent() + p.descent()) / 2f, rowH * 0.42f, p)
-                p.color = Color.WHITE
-            } else {
-                p.color = if (idx % 7 == 0 || idx % 7 == 6) 0x99E7EAF0.toInt() else 0xFFE7EAF0.toInt()
-            }
-            c.drawText("$d", x, y, p)
+        p.color = accent
+        c.drawText("$h:", x0, y, p)
+        p.color = 0xFFE9ECF1.toInt()
+        c.drawText(m, x0 + wH, y, p)
+    }
+
+    // ---- flip clock with three cards and a folding animation when a card changes
+    private val shown = arrayOf("", "", "")
+    private val prev = arrayOf("", "", "")
+    private val flipT = floatArrayOf(1f, 1f, 1f)
+
+    private fun startFlip(i: Int, old: String) {
+        prev[i] = old
+        android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 520
+            interpolator = android.view.animation.AccelerateDecelerateInterpolator()
+            addUpdateListener { flipT[i] = it.animatedValue as Float; invalidate() }
+            start()
         }
     }
 
-    /** Two dark flip cards with the hour and minutes. */
     private fun drawFlip(c: android.graphics.Canvas) {
         val now = Date()
-        val hh = DateFormat.format(if (h24()) "HH" else "hh", now).toString()
-        val mm = DateFormat.format("mm", now).toString()
-        val gap = width * 0.025f
-        val cardW = minOf((width * 0.86f - gap) / 2f, height * 0.62f * 1.05f)
-        val cardH = minOf(height * 0.62f, cardW * 0.95f)
-        val x0 = (width - (cardW * 2 + gap)) / 2f
-        val y0 = (height - cardH) / 2f
-        val rad = cardW * 0.08f
-        for ((i, txt) in listOf(hh, mm).withIndex()) {
-            val l = x0 + i * (cardW + gap)
-            p.style = android.graphics.Paint.Style.FILL
-            p.color = 0xFF1C1E22.toInt()
-            c.drawRoundRect(l, y0, l + cardW, y0 + cardH, rad, rad, p)
-            p.color = 0xFF24272C.toInt()
-            c.drawRoundRect(l, y0, l + cardW, y0 + cardH / 2f, rad, rad, p)
-            c.drawRect(l, y0 + cardH / 2f - rad, l + cardW, y0 + cardH / 2f, p)
-            val size = fitText(txt, cardW * 0.82f, cardH * 0.9f, light)
-            p.typeface = light; p.textSize = size; p.color = 0xFFE9ECF1.toInt()
-            p.textAlign = android.graphics.Paint.Align.CENTER
-            c.drawText(txt, l + cardW / 2f, y0 + cardH / 2f - (p.descent() + p.ascent()) / 2f, p)
-            p.color = Color.BLACK
-            p.strokeWidth = dp(3).toFloat()
-            c.drawLine(l, y0 + cardH / 2f, l + cardW, y0 + cardH / 2f, p)
+        val vals = arrayOf(DateFormat.format(if (h24()) "HH" else "hh", now).toString(), mm(now), DateFormat.format("ss", now).toString())
+        for (i in 0..2) if (vals[i] != shown[i]) {
+            if (shown[i].isNotEmpty()) startFlip(i, shown[i])
+            shown[i] = vals[i]
         }
+        val gap = width * 0.02f
+        // Seconds card is smaller, sitting at the bottom right of the minutes card.
+        val unitW = minOf((boxW - gap * 2) / 2.6f, boxH * 1.02f)
+        val unitH = unitW * 0.98f
+        val secW = unitW * 0.6f
+        val total = unitW * 2 + secW + gap * 2
+        val x0 = (width - total) / 2f
+        val top = boxCy - unitH / 2f
+        drawCard(c, 0, x0, top, unitW, unitH)
+        drawCard(c, 1, x0 + unitW + gap, top, unitW, unitH)
+        drawCard(c, 2, x0 + unitW * 2 + gap * 2, top + unitH - secW * 0.98f, secW, secW * 0.98f)
         if (!h24()) {
             p.textAlign = android.graphics.Paint.Align.LEFT
-            p.typeface = medium; p.textSize = cardH * 0.07f; p.color = 0x99E7EAF0.toInt()
-            c.drawText(DateFormat.format("a", now).toString(), x0 + dp(10), y0 + cardH - dp(10), p)
+            p.typeface = medium; p.textSize = unitH * 0.07f; p.color = 0x99E7EAF0.toInt()
+            c.drawText(DateFormat.format("a", now).toString(), x0 + unitW * 0.06f, top + unitH - unitH * 0.06f, p)
         }
+    }
+
+    private fun drawCard(c: android.graphics.Canvas, i: Int, l: Float, t: Float, w: Float, h: Float) {
+        val mid = t + h / 2f
+        val rad = w * 0.08f
+        val size = fit("88", w * 0.80f, h * 0.70f, light)
+        fun half(text: String, topHalf: Boolean) {
+            c.save()
+            c.clipRect(l, if (topHalf) t else mid, l + w, if (topHalf) mid else t + h)
+            p.style = android.graphics.Paint.Style.FILL
+            p.color = if (topHalf) 0xFF24272C.toInt() else 0xFF1C1E22.toInt()
+            c.drawRoundRect(l, t, l + w, t + h, rad, rad, p)
+            p.typeface = light; p.textSize = size; p.letterSpacing = 0f
+            p.textAlign = android.graphics.Paint.Align.CENTER
+            p.color = 0xFFE9ECF1.toInt()
+            drawCentered(c, text, l + w / 2f, mid)
+            c.restore()
+        }
+        val f = flipT[i]
+        val new = shown[i]
+        val old = prev[i]
+        if (f >= 1f || old.isEmpty()) {
+            half(new, true); half(new, false)
+        } else {
+            // Behind: new top half, old bottom half. In front: the flap falling.
+            half(new, true); half(old, false)
+            c.save()
+            if (f < 0.5f) {
+                c.scale(1f, 1f - f * 2f, 0f, mid)
+                half(old, true)
+            } else {
+                c.scale(1f, f * 2f - 1f, 0f, mid)
+                half(new, false)
+            }
+            c.restore()
+        }
+        p.color = Color.BLACK
+        p.strokeWidth = maxOf(2f, h * 0.012f)
+        c.drawLine(l, mid, l + w, mid, p)
     }
 
     companion object {
+        const val FACES = 5
         /** Green like the reference, then blue, amber, pink, white and a dim red for night. */
         val COLORS = intArrayOf(0xFF8CCB8A.toInt(), 0xFF7FB2FF.toInt(), 0xFFFFC46B.toInt(), 0xFFFF8FB8.toInt(), 0xFFE9ECF1.toInt(), 0xFFB5463C.toInt())
     }
