@@ -142,6 +142,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     }
     private var folderOverlay: View? = null
     private var mediaSheet: MediaSheet? = null
+    private var nowPlaying: NowPlayingCard? = null
+    private var nowPlayingShown = false
     private var wallpaperBmp: Bitmap? = null
     private var frostedBmp: Bitmap? = null
     private var navBottom = 0
@@ -282,7 +284,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 repo.clearIcons()
                 needsRecreate = true
             }
-            key == "dock_count" || key == "hide_status_bar" || key == "orb_style" || key == "orb_size" || key.startsWith("grid_") ||
+            key == "dock_count" || key == "hide_status_bar" || key == "orb_style" || key == "orb_size" || key == "orb_label" || key == "now_playing_card" || key.startsWith("grid_") ||
                 key.startsWith("drawer_cols") || key.startsWith("drawer_rows") -> needsRecreate = true
         }
     }
@@ -361,6 +363,17 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
         root.addView(dropZone, FrameLayout.LayoutParams(WRAP, dp(44), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
 
+        if (Prefs.bool(this, "now_playing_card", true)) {
+            val np = NowPlayingCard(this, onShowChanged = { shown ->
+                nowPlayingShown = shown
+                root.requestApplyInsets()
+            }, onOpen = { provider -> openMediaPlayer(provider) })
+            nowPlaying = np
+            root.addView(np, root.indexOfChild(panel), FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP).apply {
+                setMargins(dp(12), 0, dp(12), 0)
+            })
+        }
+
         dots.count = pagerCount()
         pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
@@ -389,8 +402,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         (dock.layoutParams as FrameLayout.LayoutParams).height = dockH + bottom
         dock.setPadding(dp(8), 0, dp(8), bottom)
         (dots.layoutParams as FrameLayout.LayoutParams).bottomMargin = dockH + bottom
+        nowPlaying?.let { (it.layoutParams as FrameLayout.LayoutParams).topMargin = top + dp(8) }
         (pager.layoutParams as FrameLayout.LayoutParams).apply {
-            topMargin = top + dp(8)
+            topMargin = top + dp(8) + if (nowPlayingShown) dp(80) else 0
             bottomMargin = dockH + bottom + dp(16)
         }
         (dropZone.layoutParams as FrameLayout.LayoutParams).topMargin = top + dp(8)
@@ -427,15 +441,37 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
     }
 
+    /** A grid of items: a home page, or one of the scrolling widget pages. */
+    private class Grid(val items: MutableList<Item>, val maxRows: Int, val pos: Int)
+
+    private fun gridAt(pos: Int): Grid? = when {
+        pos == 0 -> Grid(home.feed, FEED_ROWS, 0)
+        pos > home.pages.size -> Grid(home.feed2, FEED_ROWS, pos)
+        else -> home.pages.getOrNull(pos - 1)?.let { Grid(it, rows, pos) }
+    }
+
+    private fun allGrids(): List<Grid> = (0 until pagerCount()).mapNotNull { gridAt(it) }
+    private fun gridOf(item: Item): Grid? = allGrids().firstOrNull { g -> g.items.any { it === item } }
+    private fun removeEverywhere(item: Item?) {
+        if (item == null) return
+        allGrids().forEach { g -> g.items.removeAll { it === item } }
+    }
+
+    private fun findCell(v: View?): CellLayout? {
+        if (v is CellLayout) return v
+        if (v is ViewGroup) for (i in 0 until v.childCount) findCell(v.getChildAt(i))?.let { return it }
+        return null
+    }
+
     private fun pageLayouts(): List<CellLayout> {
         val rv = pager.getChildAt(0) as? RecyclerView ?: return emptyList()
-        return (0 until rv.childCount).mapNotNull { ((rv.getChildAt(it) as? FrameLayout)?.getChildAt(0)) as? CellLayout }
+        return (0 until rv.childCount).mapNotNull { findCell(rv.getChildAt(it)) }
     }
 
     private fun currentCellLayout(): CellLayout? {
         val rv = pager.getChildAt(0) as? RecyclerView ?: return null
         val holder = rv.findViewHolderForAdapterPosition(pager.currentItem) as? FrameHolder ?: return null
-        return holder.frame.getChildAt(0) as? CellLayout
+        return findCell(holder.frame)
     }
 
     private fun buildPage(index: Int): View {
@@ -459,8 +495,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             Item.APP -> {
                 val key = item.key ?: return null
                 if (!repo.apps.containsKey(key)) return null
-                IconView(this, labels, iconSize).apply {
-                    bind(repo.icon(key), repo.label(key))
+                IconView(this, labels || item.w >= 2, iconSize).apply {
+                    val icon = repo.icon(key)
+                    bind(icon, repo.label(key))
+                    if (source == Source.HOME && item.w >= 2) makePill(iconColor(repo.icon(key)))
                     Badges.bind(this, listOf(key))
                     setOnClickListener { repo.launch(key, it) }
                     setOnLongClickListener {
@@ -496,45 +534,82 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         return v
     }
 
+    private var orbBox: FrameLayout? = null
+
+    /** "J.A.R.V.I.S" in thin, glowing HUD lettering above the orb. */
+    private fun jarvisLabel() = TextView(this).apply {
+        text = "J.A.R.V.I.S"
+        textSize = 10.5f
+        letterSpacing = 0.22f
+        typeface = android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.BOLD)
+        setTextColor(0xFF8FE3FF.toInt())
+        setShadowLayer(dp(6).toFloat(), 0f, 0f, 0xCC3FE0FF.toInt())
+        gravity = Gravity.CENTER
+        includeFontPadding = false
+    }
+
     private fun folderIcon(apps: List<String>) =
         FolderIconDrawable(apps.take(4).mapNotNull { repo.icon(it) }, FolderStyle.tileColor(this))
 
+    /** Scrolling widget page: a free grid where widgets and apps can be dragged, dropped and resized. */
     private fun buildFeed(right: Boolean): View {
         val feed = if (right) home.feed2 else home.feed
+        val pos = if (right) pagerCount() - 1 else 0
         val scroll = ScrollView(this)
-        scroll.isFillViewport = true
         scroll.isVerticalScrollBarEnabled = false
+        scroll.clipToPadding = false
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
-        col.setPadding(dp(12), dp(8), dp(12), dp(24))
-        col.addView(TextView(this).apply {
-            text = "Widgets"
-            setTextColor(Color.WHITE)
-            textSize = 22f
-            setShadowLayer(6f, 0f, 1f, 0x99000000.toInt())
-            setPadding(dp(4), 0, 0, dp(12))
-        })
-        for (item in feed) {
-            val v = widgets.viewFor(item.widgetId) ?: continue
-            (v.parent as? ViewGroup)?.removeView(v)
-            v.setOnLongClickListener { showPopup(viewRect(it), null, feedOptions(item, feed)); true }
-            val card = FrameLayout(this)
-            card.background = rounded(0x33000000, dp(20).toFloat())
-            card.clipToOutline = true
-            card.addView(v, FrameLayout.LayoutParams(MATCH, MATCH))
-            col.addView(card, LinearLayout.LayoutParams(MATCH, dp(item.h)).apply { bottomMargin = dp(12) })
+        col.setPadding(0, dp(4), 0, dp(24))
+        val shownRows = max(8, (feed.maxOfOrNull { it.y + it.h } ?: 0) + 3)
+        val cl = CellLayout(this, cols, shownRows)
+        cl.listener = object : CellLayout.Listener {
+            override fun onEmptyLongPress(cx: Int, cy: Int) = feedMenu(right, cx, cy)
+            override fun onDoubleTap() = lockScreen()
         }
+        for (item in feed) {
+            val v = viewForItem(item, Source.HOME, pos) ?: continue
+            if (item.type == Item.WIDGET) {
+                val card = FrameLayout(this)
+                card.background = rounded(0x26000000, dp(22).toFloat())
+                card.clipToOutline = true
+                card.setPadding(dp(4), dp(4), dp(4), dp(4))
+                card.addView(v, FrameLayout.LayoutParams(MATCH, MATCH))
+                card.setOnLongClickListener { v.performLongClick() }
+                cl.addCell(card, item.x, item.y, item.w, item.h)
+            } else {
+                cl.addCell(v, item.x, item.y, item.w, item.h)
+            }
+        }
+        col.addView(cl, LinearLayout.LayoutParams(MATCH, WRAP))
         col.addView(TextView(this).apply {
             text = "+  Add widget"
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            textSize = 16f
-            background = rounded(0x33FFFFFF, dp(24).toFloat())
-            setPadding(0, dp(14), 0, dp(14))
+            textSize = 15f
+            background = rounded(0x26FFFFFF, dp(22).toFloat())
+            setPadding(0, dp(12), 0, dp(12))
             setOnClickListener { pickWidget(WidgetController.Target(feed = true, right = right)) }
-        }, LinearLayout.LayoutParams(MATCH, WRAP))
+        }, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(16), dp(12), dp(16), 0) })
         scroll.addView(col, FrameLayout.LayoutParams(MATCH, WRAP))
         return scroll
+    }
+
+    private fun feedMenu(right: Boolean, cx: Int, cy: Int) {
+        val feed = if (right) home.feed2 else home.feed
+        showPopup(touchRect(), null, listOf(
+            opt("Add widget") { pickWidget(WidgetController.Target(feed = true, cx = cx, cy = cy, right = right)) },
+            opt("Add app…") {
+                pickApp { k ->
+                    val spot = if (fits(feed, cx, cy, 1, 1, null, FEED_ROWS)) Pair(cx, cy) else findSpotIn(feed, 1, 1, FEED_ROWS)
+                    if (spot != null) {
+                        feed.add(Item.app(k).also { it.x = spot.first; it.y = spot.second })
+                        saveAndRefresh()
+                    }
+                }
+            },
+            opt("Launcher settings") { startActivity(Intent(this, SettingsActivity::class.java)) },
+        ))
     }
 
     private fun buildDock() {
@@ -552,14 +627,25 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     JarvisOrbView(this, onTap = { orbAction(primary = true) }, onLongPress = { orbAction(primary = false) })
                 }
                 orb = o
-                (o.parent as? ViewGroup)?.removeView(o)
                 // A little taller than the dock so the globe sits larger than the app icons.
                 val (extra, weight) = when (Prefs.sp(this).getString("orb_size", "large")) {
                     "normal" -> Pair(18, 1.6f)
                     "xl" -> Pair(56, 2.1f)
                     else -> Pair(36, 1.85f)
                 }
-                dock.addView(o, LinearLayout.LayoutParams(0, dockH + dp(extra), weight).apply { gravity = Gravity.CENTER_VERTICAL })
+                val box = orbBox ?: FrameLayout(this).apply {
+                    clipChildren = false
+                    clipToPadding = false
+                }.also { orbBox = it }
+                (box.parent as? ViewGroup)?.removeView(box)
+                box.removeAllViews()
+                (o.parent as? ViewGroup)?.removeView(o)
+                val orbH = dockH + dp(extra)
+                val showLabel = Prefs.bool(this, "orb_label", true)
+                val labelH = if (showLabel) dp(16) else 0
+                box.addView(o, FrameLayout.LayoutParams(MATCH, orbH, Gravity.BOTTOM))
+                if (showLabel) box.addView(jarvisLabel(), FrameLayout.LayoutParams(WRAP, labelH, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+                dock.addView(box, LinearLayout.LayoutParams(0, orbH + labelH * 2, weight).apply { gravity = Gravity.CENTER_VERTICAL })
             }
             val item = home.dock.getOrNull(i)
             val v = item?.let { viewForItem(it, Source.DOCK, i) } ?: View(this).apply {
@@ -600,9 +686,14 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun pageOf(item: Item) = home.pages.indexOfFirst { p -> p.any { it === item } }
 
-    private fun fits(page: List<Item>, x: Int, y: Int, w: Int, h: Int, ignore: Item?): Boolean {
-        if (x < 0 || y < 0 || x + w > cols || y + h > rows) return false
+    private fun fits(page: List<Item>, x: Int, y: Int, w: Int, h: Int, ignore: Item?, maxRows: Int = rows): Boolean {
+        if (x < 0 || y < 0 || x + w > cols || y + h > maxRows) return false
         return page.none { it !== ignore && x < it.x + it.w && it.x < x + w && y < it.y + it.h && it.y < y + h }
+    }
+
+    private fun findSpotIn(items: List<Item>, w: Int, h: Int, maxRows: Int): Pair<Int, Int>? {
+        for (y in 0..maxRows - h) for (x in 0..cols - w) if (fits(items, x, y, w, h, null, maxRows)) return Pair(x, y)
+        return null
     }
 
     private fun findSpot(p: Int, w: Int, h: Int): Pair<Int, Int>? {
@@ -622,7 +713,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun fixFolder(item: Item) {
         if (item.apps.isEmpty()) {
-            home.pages.forEach { p -> p.removeAll { it === item } }
+            removeEverywhere(item)
             val i = home.dock.indexOfFirst { it === item }
             if (i >= 0) home.dock[i] = null
         } else {
@@ -708,6 +799,26 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             home.dock.removeAt(if (idx >= 0) idx else home.dock.size - 1)
         }
         if (home.pages.isEmpty()) home.pages.add(mutableListOf())
+        val flag = "feed_grid_$profile"
+        if (!Prefs.sp(this).getBoolean(flag, false)) {
+            val cellDp = max(40, (resources.configuration.screenWidthDp - 24) / cols)
+            for (feed in listOf(home.feed, home.feed2)) {
+                var y = 0
+                for (item in feed) {
+                    val rowsTall = max(1, ceil(item.h / cellDp.toFloat()).toInt())
+                    item.x = 0
+                    item.y = y
+                    item.w = cols
+                    item.h = rowsTall
+                    y += rowsTall
+                }
+            }
+            Prefs.sp(this).edit().putBoolean(flag, true).apply()
+        }
+        for (feed in listOf(home.feed, home.feed2)) for (item in feed) {
+            item.w = item.w.coerceIn(1, cols)
+            item.x = item.x.coerceIn(0, cols - item.w)
+        }
         for (page in home.pages) for (item in page) {
             item.w = item.w.coerceIn(1, cols)
             item.h = item.h.coerceIn(1, rows)
@@ -904,7 +1015,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         if (slot < 0) return
         val occ = home.dock.getOrNull(slot)
         if (occ != null && occ === d.item) return
-        val ok = occ == null || (dragType(d) == Item.APP && (occ.type == Item.APP || occ.type == Item.FOLDER))
+        // Within the dock, dropping on another app swaps the two.
+        val ok = occ == null || d.src == DragSrc.DOCK ||
+            (dragType(d) == Item.APP && (occ.type == Item.APP || occ.type == Item.FOLDER))
         if (ok) {
             dockSlots[slot].background = highlightBg()
             d.target = DropTarget.Dock(slot)
@@ -953,10 +1066,16 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 else -> 0
             }
         )
-        if (!isHomePage(pager.currentItem)) return
-        val page = pager.currentItem - 1
+        val grid = gridAt(pager.currentItem) ?: return
         val cl = currentCellLayout() ?: return
         if (cl.cellW == 0 || cl.cellH == 0) return
+        if (grid.maxRows > rows) {
+            // Widget page: scroll when dragging near the top or bottom.
+            (cl.parent?.parent as? ScrollView)?.let { sv ->
+                val r = viewRect(pager)
+                if (y < r.top + dp(70)) sv.scrollBy(0, -dp(14)) else if (y > r.bottom - dp(70)) sv.scrollBy(0, dp(14))
+            }
+        }
         val loc = IntArray(2)
         cl.getLocationInWindow(loc)
         val gx = loc[0] + cl.originX
@@ -964,10 +1083,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         if (x < gx || y < gy) return
         val fcx = ((x - gx) / cl.cellW).toInt()
         val fcy = ((y - gy) / cl.cellH).toInt()
-        if (fcx >= cols || fcy >= rows) return
+        if (fcx >= cols || fcy >= cl.rows) return
 
         if (draggedIsApp) {
-            val occ = home.pages[page].firstOrNull {
+            val occ = grid.items.firstOrNull {
                 it !== d.item && fcx >= it.x && fcx < it.x + it.w && fcy >= it.y && fcy < it.y + it.h
             }
             if (occ != null && (occ.type == Item.APP || occ.type == Item.FOLDER)) {
@@ -982,10 +1101,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val cx = if (w == 1) fcx else ((d.float.x - gx) / cl.cellW + 0.5f).toInt()
         val cy = if (h == 1) fcy else ((d.float.y - gy) / cl.cellH + 0.5f).toInt()
         val tx = cx.coerceIn(0, cols - w)
-        val ty = cy.coerceIn(0, rows - h)
-        if (fits(home.pages[page], tx, ty, w, h, d.item)) {
+        val ty = cy.coerceIn(0, max(0, cl.rows - h))
+        if (fits(grid.items, tx, ty, w, h, d.item, grid.maxRows)) {
             cl.setHighlight(tx, ty, w, h, CellLayout.HL_CELL)
-            d.target = DropTarget.Cell(page, tx, ty)
+            d.target = DropTarget.Cell(grid.pos, tx, ty)
         }
     }
 
@@ -1021,12 +1140,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             return
         }
         val target = pager.currentItem + dir
-        if (target < 1) return
-        if (target > home.pages.size) {
-            if (home.pages.last().isEmpty()) return
-            home.pages.add(mutableListOf())
-            refreshPages()
-        }
+        if (target < 0 || target >= pagerCount()) return
         pager.setCurrentItem(target, true)
     }
 
@@ -1054,7 +1168,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     /** Take the dragged thing out of where it came from (drawer apps are copied, not moved). */
     private fun removeFromSource(d: Drag) {
         when (d.src) {
-            DragSrc.HOME -> home.pages.forEach { p -> p.removeAll { it === d.item } }
+            DragSrc.HOME -> removeEverywhere(d.item)
             DragSrc.DOCK -> if (home.dock.getOrNull(d.srcIndex) === d.item) home.dock[d.srcIndex] = null
             DragSrc.TRAY -> {
                 val k = d.key ?: return
@@ -1091,7 +1205,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 removeFromSource(d)
                 it.x = t.cx
                 it.y = t.cy
-                home.pages.getOrNull(t.page)?.add(it)
+                gridAt(t.page)?.items?.add(it)
                 saveAndRefresh()
             }
             is DropTarget.Merge -> {
@@ -1102,7 +1216,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             }
             is DropTarget.Dock -> {
                 val occ = home.dock.getOrNull(t.slot)
-                if (occ == null) {
+                if (d.src == DragSrc.DOCK && occ != null && d.item != null) {
+                    home.dock[t.slot] = d.item
+                    home.dock[d.srcIndex] = occ
+                } else if (occ == null) {
                     val it = itemForDrop(d) ?: return
                     removeFromSource(d)
                     it.w = 1
@@ -1258,7 +1375,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
         private fun grid(): CellLayout? {
             val cl = currentCellLayout() ?: return null
-            return if (cl.cellW == 0 || pageOf(item) != pager.currentItem - 1) null else cl
+            return if (cl.cellW == 0 || gridOf(item)?.pos != pager.currentItem) null else cl
         }
 
         private fun bounds(): RectF? {
@@ -1311,7 +1428,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         private fun resizeTo(x: Float, y: Float) {
             val cl = grid() ?: return
             val b = bounds() ?: return
-            val page = home.pages.getOrNull(pageOf(item)) ?: return
+            val g = gridOf(item) ?: return
+            val page = g.items
             val cw = cl.cellW.toFloat()
             val ch = cl.cellH.toFloat()
             val gx = b.left - item.x * cw
@@ -1332,10 +1450,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     nh = bottom - ny
                 }
                 3 -> nw = ((x - b.left) / cw).roundToInt().coerceIn(1, cols - item.x)
-                4 -> nh = ((y - b.top) / ch).roundToInt().coerceIn(1, rows - item.y)
+                4 -> nh = ((y - b.top) / ch).roundToInt().coerceIn(1, g.maxRows - item.y)
             }
             if (nx == item.x && ny == item.y && nw == item.w && nh == item.h) return
-            if (!fits(page, nx, ny, nw, nh, item)) return
+            if (!fits(page, nx, ny, nw, nh, item, g.maxRows)) return
             item.x = nx
             item.y = ny
             item.w = nw
@@ -1434,8 +1552,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val key = item.key ?: return emptyList()
         val opts = shortcutOpts(key)
         if (source == Source.HOME) {
+            opts += opt(if (item.w >= 2) "Resize (pill)" else "Resize") { showResize(item) }
             opts += opt("Remove from home") {
-                home.pages.forEach { p -> p.removeAll { it === item } }
+                removeEverywhere(item)
                 saveAndRefresh()
             }
         } else {
@@ -1452,7 +1571,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         opt("Add app…") { pickApp { k -> if (!item.apps.contains(k)) item.apps.add(k); saveAndRefresh() } },
         opt("Remove folder") {
             if (source == Source.DOCK) home.dock[index] = null
-            else home.pages.forEach { p -> p.removeAll { it === item } }
+            else removeEverywhere(item)
             saveAndRefresh()
         },
     )
@@ -1463,7 +1582,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             opts += opt("Widget settings") { widgets.reconfigure(item.widgetId) }
         }
         opts += opt("Remove") {
-            home.pages.forEach { p -> p.removeAll { it === item } }
+            removeEverywhere(item)
             widgets.delete(item.widgetId)
             saveAndRefresh()
         }
@@ -1878,8 +1997,16 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private fun placeWidget(id: Int, t: WidgetController.Target) {
         val info = widgets.awm.getAppWidgetInfo(id) ?: return
         if (t.feed) {
-            val hdp = max(120, (info.minHeight / resources.displayMetrics.density).toInt() + 24)
-            (if (t.right) home.feed2 else home.feed).add(Item(Item.WIDGET, widgetId = id, h = hdp))
+            val feed = if (t.right) home.feed2 else home.feed
+            val cw = max(1, pager.width / cols)
+            val fw = (if (info.targetCellWidth > 0) info.targetCellWidth else ceil(info.minWidth.toFloat() / cw).toInt()).coerceIn(1, cols)
+            val fh = (if (info.targetCellHeight > 0) info.targetCellHeight else ceil(info.minHeight.toFloat() / cw).toInt()).coerceIn(1, 12)
+            val spot = if (t.cx >= 0 && fits(feed, min(t.cx, cols - fw), t.cy, fw, fh, null, FEED_ROWS)) {
+                Pair(min(t.cx, cols - fw), t.cy)
+            } else {
+                findSpotIn(feed, fw, fh, FEED_ROWS) ?: Pair(0, 0)
+            }
+            feed.add(Item(Item.WIDGET, widgetId = id, x = spot.first, y = spot.second, w = fw, h = fh))
             saveAndRefresh()
             pager.setCurrentItem(if (t.right) pagerCount() - 1 else 0, true)
             return
@@ -2194,6 +2321,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         private const val ZONE_IDLE = 0xE61A1E25.toInt()
         private const val ZONE_HOT = 0xF2E5484D.toInt()
         private const val CLAUDE_PKG = "com.anthropic.claude"
+        private const val FEED_ROWS = 80
         private const val REQ_PHOTO = 201
     }
 }

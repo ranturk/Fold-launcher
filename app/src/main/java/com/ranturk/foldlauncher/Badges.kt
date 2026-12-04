@@ -23,9 +23,17 @@ object Badges {
         v.setBadge(countFor(keys))
     }
 
+    private val listeners = mutableListOf<() -> Unit>()
+    fun addListener(l: () -> Unit) { listeners.add(l) }
+    fun removeListener(l: () -> Unit) { listeners.remove(l) }
+
+    /** Packages that currently have notifications, most first. */
+    fun activePackages(): List<String> = counts.entries.filter { it.value > 0 }.sortedByDescending { it.value }.map { it.key }
+
     fun update(newCounts: Map<String, Int>) {
         counts = newCounts
         refresh()
+        listeners.toList().forEach { it() }
     }
 
     fun refresh() {

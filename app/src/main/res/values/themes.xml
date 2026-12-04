@@ -17,5 +17,20 @@
         <item name="android:navigationBarColor">@color/sheet</item>
     </style>
 
-    <style name="Theme.FoldLauncher.Settings" parent="Theme.AppCompat.DayNight.DarkActionBar" />
+    <style name="Theme.FoldLauncher.Settings" parent="Theme.AppCompat.NoActionBar">
+        <item name="colorPrimary">#FF0E1116</item>
+        <item name="colorPrimaryDark">#FF0E1116</item>
+        <item name="colorAccent">#FF5EEBFF</item>
+        <item name="android:windowBackground">@color/sheet</item>
+        <item name="android:statusBarColor">@color/sheet</item>
+        <item name="android:navigationBarColor">@color/sheet</item>
+        <item name="android:textColorPrimary">#FFF2F5F8</item>
+        <item name="android:textColorSecondary">#99CFD8E3</item>
+        <item name="alertDialogTheme">@style/Theme.FoldLauncher.SettingsDialog</item>
+    </style>
+
+    <style name="Theme.FoldLauncher.SettingsDialog" parent="Theme.AppCompat.Dialog.Alert">
+        <item name="colorAccent">#FF5EEBFF</item>
+        <item name="android:windowBackground">@drawable/dialog_bg</item>
+    </style>
 </resources>

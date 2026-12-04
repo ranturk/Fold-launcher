@@ -19,17 +19,107 @@ import androidx.preference.PreferenceFragmentCompat
 class SettingsActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val root = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            background = android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0xFF13202B.toInt(), 0xFF0E1116.toInt(), 0xFF0E1116.toInt()),
+            )
+        }
+        val header = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(24), dp(28), dp(24), dp(12))
+        }
+        header.addView(android.widget.TextView(this).apply {
+            text = "Settings"
+            textSize = 32f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setTextColor(0xFFF2F5F8.toInt())
+        })
+        header.addView(android.widget.TextView(this).apply {
+            text = "Fold Launcher · build ${BuildConfig.VERSION_CODE}"
+            textSize = 13f
+            letterSpacing = 0.04f
+            setTextColor(0xFF5EEBFF.toInt())
+            setPadding(0, dp(4), 0, 0)
+        })
+        root.addView(header)
+        val container = android.widget.FrameLayout(this).apply { id = android.view.View.generateViewId() }
+        root.addView(container, android.widget.LinearLayout.LayoutParams(MATCH, 0, 1f))
+        setContentView(root)
         if (savedInstanceState == null) {
             supportFragmentManager.beginTransaction()
-                .replace(android.R.id.content, SettingsFragment())
+                .replace(container.id, SettingsFragment())
                 .commit()
         }
     }
 }
 
+/** Draws each settings section as one rounded glass card. */
+private class CardDecoration(private val fragment: PreferenceFragmentCompat) : androidx.recyclerview.widget.RecyclerView.ItemDecoration() {
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0x14FFFFFF }
+    private val stroke = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE
+        color = 0x14FFFFFF
+    }
+
+    private fun isHeader(rv: androidx.recyclerview.widget.RecyclerView, v: android.view.View): Boolean {
+        val pos = rv.getChildAdapterPosition(v)
+        if (pos == androidx.recyclerview.widget.RecyclerView.NO_POSITION) return false
+        val adapter = rv.adapter as? androidx.preference.PreferenceGroupAdapter ?: return false
+        return adapter.getItem(pos) is androidx.preference.PreferenceCategory
+    }
+
+    override fun getItemOffsets(out: android.graphics.Rect, v: android.view.View, rv: androidx.recyclerview.widget.RecyclerView, s: androidx.recyclerview.widget.RecyclerView.State) {
+        val d = rv.resources.displayMetrics.density
+        if (isHeader(rv, v)) out.set(0, (14 * d).toInt(), 0, 0) else out.set((16 * d).toInt(), 0, (16 * d).toInt(), 0)
+    }
+
+    override fun onDraw(c: android.graphics.Canvas, rv: androidx.recyclerview.widget.RecyclerView, s: androidx.recyclerview.widget.RecyclerView.State) {
+        val d = rv.resources.displayMetrics.density
+        stroke.strokeWidth = d
+        var top = -1f
+        var bottom = -1f
+        fun flush() {
+            if (top >= 0) {
+                val r = android.graphics.RectF(16 * d, top, rv.width - 16 * d, bottom)
+                c.drawRoundRect(r, 22 * d, 22 * d, paint)
+                c.drawRoundRect(r, 22 * d, 22 * d, stroke)
+            }
+            top = -1f
+        }
+        for (i in 0 until rv.childCount) {
+            val v = rv.getChildAt(i)
+            if (isHeader(rv, v)) {
+                flush()
+            } else {
+                if (top < 0) top = v.top + v.translationY
+                bottom = v.bottom + v.translationY
+            }
+        }
+        flush()
+    }
+}
+
 class SettingsFragment : PreferenceFragmentCompat() {
+    override fun onViewCreated(view: android.view.View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        setDivider(null)
+        listView.addItemDecoration(CardDecoration(this))
+        listView.clipToPadding = false
+        listView.setPadding(0, 0, 0, (32 * resources.displayMetrics.density).toInt())
+    }
+
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         setPreferencesFromResource(R.xml.preferences, rootKey)
+        fun tidy(g: androidx.preference.PreferenceGroup) {
+            for (i in 0 until g.preferenceCount) {
+                val p = g.getPreference(i)
+                p.isIconSpaceReserved = false
+                if (p is androidx.preference.PreferenceGroup) tidy(p)
+            }
+        }
+        tidy(preferenceScreen)
         click("default_launcher") { startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) }
         click("lock_service") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         click("refresh_wallpaper") {

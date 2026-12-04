@@ -55,6 +55,28 @@ class IconView(ctx: Context, showLabel: Boolean, iconSize: Int) : LinearLayout(c
         contentDescription = text
     }
 
+    /** Wide "pill" look: icon on the left, name beside it, on a soft colour taken from the icon. */
+    fun makePill(color: Int) {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        val inset = dp(6)
+        setPadding(inset * 2, inset, inset * 3, inset)
+        val pad = dp(5)
+        background = android.graphics.drawable.InsetDrawable(rounded(color, dp(40).toFloat()), pad)
+        (image.layoutParams as LayoutParams).apply {
+            width = (width * 0.82f).toInt()
+            height = width
+            marginStart = pad
+        }
+        if (label.parent == null) addView(label)
+        label.layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) }
+        label.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        label.textSize = 14f
+        label.typeface = android.graphics.Typeface.DEFAULT_BOLD
+        label.setShadowLayer(0f, 0f, 0f, 0)
+        label.setTextColor(Color.WHITE)
+    }
+
     override fun setPressed(pressed: Boolean) {
         super.setPressed(pressed)
         image.alpha = if (pressed) 0.6f else 1f
@@ -246,5 +268,33 @@ class OrbView(ctx: Context) : View(ctx) {
     override fun onDetachedFromWindow() {
         anim.cancel()
         super.onDetachedFromWindow()
+    }
+}
+
+/** A rich, slightly darkened colour from an icon, for app pills. */
+fun iconColor(d: Drawable?): Int {
+    if (d == null) return 0xE63A4250.toInt()
+    return try {
+        val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        d.setBounds(0, 0, 16, 16)
+        d.draw(c)
+        var r = 0L; var g = 0L; var b = 0L; var n = 0
+        for (y in 2 until 14) for (x in 2 until 14) {
+            val p = bmp.getPixel(x, y)
+            if ((p ushr 24) < 200) continue
+            val pr = (p shr 16) and 255; val pg = (p shr 8) and 255; val pb = p and 255
+            if (pr > 235 && pg > 235 && pb > 235) continue
+            r += pr; g += pg; b += pb; n++
+        }
+        bmp.recycle()
+        if (n == 0) return 0xE63A4250.toInt()
+        val hsv = FloatArray(3)
+        Color.RGBToHSV((r / n).toInt(), (g / n).toInt(), (b / n).toInt(), hsv)
+        hsv[1] = (hsv[1] * 1.1f).coerceAtMost(0.85f)
+        hsv[2] = hsv[2].coerceIn(0.35f, 0.72f)
+        (0xE6 shl 24) or (Color.HSVToColor(hsv) and 0xFFFFFF)
+    } catch (e: Exception) {
+        0xE63A4250.toInt()
     }
 }

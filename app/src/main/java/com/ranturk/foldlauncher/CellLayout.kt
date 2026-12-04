@@ -106,9 +106,10 @@ class CellLayout(ctx: Context, var cols: Int, var rows: Int) : ViewGroup(ctx) {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        val h = MeasureSpec.getSize(heightMeasureSpec)
-        setMeasuredDimension(w, h)
         cw = if (cols > 0) w / cols else 0
+        // Inside a scroll view there is no fixed height: use square cells and grow to fit every row.
+        val h = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) cw * rows else MeasureSpec.getSize(heightMeasureSpec)
+        setMeasuredDimension(w, h)
         ch = if (rows > 0) h / rows else 0
         for (i in 0 until childCount) {
             val c = getChildAt(i)

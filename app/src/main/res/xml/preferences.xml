@@ -43,6 +43,10 @@
             app:key="orb_size"
             app:title="Orb size"
             app:useSimpleSummaryProvider="true" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:key="orb_label"
+            app:title="Show J.A.R.V.I.S above the orb" />
         <EditTextPreference
             app:dialogMessage="Paste the link to the Claude chat or project you want the orb to open. On claude.ai in your browser, open the chat or project and copy the address, like https://claude.ai/project/…"
             app:key="claude_link"
@@ -85,6 +89,11 @@
             app:key="icon_pack"
             app:title="Icon pack"
             app:useSimpleSummaryProvider="true" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:key="now_playing_card"
+            app:summary="Appears while Spotify, Audible or other media is playing, and goes away when you close the app"
+            app:title="Now-playing card on home screen" />
         <SwitchPreferenceCompat
             app:defaultValue="true"
             app:key="badges"
