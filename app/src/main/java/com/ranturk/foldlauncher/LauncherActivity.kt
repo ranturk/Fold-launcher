@@ -528,8 +528,12 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     Badges.bind(this, listOf(key))
                     setOnClickListener { repo.launch(key, it) }
                     setOnLongClickListener {
-                        startDrag(it, src, item, key, index)
-                        showPopup(viewRect(it), repo.label(key), appOptions(item, source, index))
+                        if (source == Source.HOME) {
+                            holdThenEdit(it, item, index)
+                        } else {
+                            startDrag(it, src, item, key, index)
+                            showPopup(viewRect(it), repo.label(key), appOptions(item, source, index))
+                        }
                         true
                     }
                 }
@@ -1423,7 +1427,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun dragDrop() {
         val d = drag ?: return
-        if (!d.moved) {
+        val wobble = hypot(root.lastX - d.startX, root.lastY - d.startY) < dp(28)
+        if (!d.moved || (wobble && pendingPopup != null)) {
             val menu = pendingPopup
             pendingPopup = null
             endDrag()
@@ -1702,7 +1707,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 canvas.drawRoundRect(styleBtn, dp(20).toFloat(), dp(20).toFloat(), doneBg)
                 canvas.drawRoundRect(removeBtn, dp(20).toFloat(), dp(20).toFloat(), doneBg)
                 val ty = styleBtn.centerY() - (doneText.descent() + doneText.ascent()) / 2
-                canvas.drawText("Style", styleBtn.centerX(), ty, doneText)
+                canvas.drawText(if (item?.type == Item.APP) "Options" else "Style", styleBtn.centerX(), ty, doneText)
                 canvas.drawText("Remove", removeBtn.centerX(), ty, doneText)
             } else {
                 styleBtn.setEmpty()
@@ -1730,10 +1735,14 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                                 ))
                                 sel.type == Item.LABEL -> labelDialog(sel.title ?: "") { t -> sel.title = t; saveAndRefresh() }
                                 sel.type == Item.APP -> {
-                                    val on = !Prefs.bool(this@LauncherActivity, "bubble_apps", true)
-                                    Prefs.sp(this@LauncherActivity).edit().putBoolean("bubble_apps", on).apply()
-                                    saveAndRefresh()
-                                    toast(if (on) "Bold app bubbles on" else "Classic app icons")
+                                    val page = max(0, (gridOf(sel)?.pos ?: 1) - 1)
+                                    menu(repo.label(sel.key ?: ""), appOptions(sel, Source.HOME, page) + listOf(
+                                        opt(if (Prefs.bool(this@LauncherActivity, "bubble_apps", true)) "Use classic app icons" else "Use bold app bubbles") {
+                                            val on = !Prefs.bool(this@LauncherActivity, "bubble_apps", true)
+                                            Prefs.sp(this@LauncherActivity).edit().putBoolean("bubble_apps", on).apply()
+                                            saveAndRefresh()
+                                        },
+                                    ))
                                 }
                                 else -> toast("Nothing to style here")
                             }
