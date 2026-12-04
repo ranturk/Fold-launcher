@@ -3,63 +3,70 @@ package com.ranturk.foldlauncher
 import android.app.ActivityOptions
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.os.Build
 import android.text.TextUtils
 import android.view.Gravity
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * A rounded "live" bubble for any app: shows what the app is currently reporting in its notification
- * (a VPN's connection and location, a timer, a delivery...), turns bright while the app has something
- * to show and grey when it doesn't, and puts the notification's first button (e.g. Disconnect) on the right.
+ * A live app card in the MUR / Gmail style: a soft card tinted with the app's colour, the latest
+ * notification's sender and text on top, the app's icon and name at the bottom, and an unread count.
+ * When the app has nothing new it shows a quiet "No new notifications" in the same layout.
+ * If the notification has a button (e.g. a VPN's Disconnect), it appears as a small pill.
  */
 class LiveBubble(
     ctx: Context, private val repo: AppRepository, private val key: String,
     private val byStatus: Boolean,
-) : LinearLayout(ctx) {
+) : FrameLayout(ctx) {
     private val pkg = key.substringBefore("/")
-    private val icon = ImageView(ctx)
+    private val appColor = vividColor(repo.icon(key))
     private val title = TextView(ctx)
     private val text = TextView(ctx)
+    private val appName = TextView(ctx)
+    private val count = TextView(ctx)
     private val action = TextView(ctx)
-    private val appColor = vividColor(repo.icon(key))
+    private val glyph = ImageView(ctx)
     private val listener = { update() }
 
     init {
-        orientation = HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(12), dp(6), dp(12), dp(6))
-        val mono = repo.mono(key)
-        icon.setImageDrawable(mono ?: repo.icon(key))
-        if (mono != null) {
-            icon.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x33000000) }
-            icon.setPadding(dp(4), dp(4), dp(4), dp(4))
-        }
-        addView(icon, LayoutParams(dp(40), dp(40)))
-        val col = LinearLayout(ctx).apply { orientation = VERTICAL }
-        for (t in listOf(title, text)) {
-            t.setTextColor(Color.WHITE)
-            t.maxLines = 1
-            t.ellipsize = TextUtils.TruncateAt.END
-        }
-        title.textSize = 15f
-        title.typeface = android.graphics.Typeface.DEFAULT_BOLD
-        text.textSize = 12.5f
-        text.alpha = 0.85f
+        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(16), dp(18), dp(14)) }
+        title.textSize = 16f
+        title.typeface = Typeface.DEFAULT_BOLD
+        title.maxLines = 1
+        title.ellipsize = TextUtils.TruncateAt.END
+        text.textSize = 13.5f
+        text.maxLines = 3
+        text.ellipsize = TextUtils.TruncateAt.END
+        text.setLineSpacing(0f, 1.1f)
         col.addView(title)
-        col.addView(text)
-        addView(col, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12); marginEnd = dp(8) })
-        action.setTextColor(Color.WHITE)
-        action.textSize = 13f
-        action.typeface = android.graphics.Typeface.DEFAULT_BOLD
+        col.addView(text, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(4) })
+        val bottom = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val mono = repo.mono(key)
+        glyph.setImageDrawable(mono?.mutate() ?: repo.icon(key))
+        if (mono != null) glyph.setPadding(dp(6), dp(6), dp(6), dp(6))
+        bottom.addView(glyph, LinearLayout.LayoutParams(dp(32), dp(32)))
+        appName.textSize = 14f
+        appName.text = repo.label(key)
+        appName.maxLines = 1
+        bottom.addView(appName, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(10) })
+        action.textSize = 12.5f
+        action.typeface = Typeface.DEFAULT_BOLD
+        action.setPadding(dp(12), dp(6), dp(12), dp(6))
         action.maxLines = 1
-        action.setPadding(dp(14), dp(8), dp(14), dp(8))
-        action.background = rounded(0x40FFFFFF, dp(999).toFloat())
-        addView(action, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        bottom.addView(action, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+        count.textSize = 13f
+        count.typeface = Typeface.DEFAULT_BOLD
+        count.gravity = Gravity.CENTER
+        count.setTextColor(Color.WHITE)
+        bottom.addView(count, LinearLayout.LayoutParams(dp(30), dp(30)))
+        col.addView(bottom, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        addView(col, LayoutParams(-1, -1))
         isClickable = true
         isLongClickable = true
         setOnClickListener {
@@ -82,48 +89,56 @@ class LiveBubble(
         }
     }
 
+    /** Mix a colour toward white for the soft card background. */
+    private fun soft(c: Int, amount: Float): Int {
+        fun ch(v: Int) = (v + (255 - v) * amount).toInt().coerceIn(0, 255)
+        return Color.rgb(ch(Color.red(c)), ch(Color.green(c)), ch(Color.blue(c)))
+    }
+
+    private fun darker(c: Int, f: Float) = Color.rgb((Color.red(c) * f).toInt(), (Color.green(c) * f).toInt(), (Color.blue(c) * f).toInt())
+
     private fun update() {
         val l = LiveStore.live[pkg]
         val on = l != null
-        val color = when {
-            !on -> 0x8C3A4250.toInt()
-            byStatus -> statusColor(l!!.title + " " + l.text)
-            l!!.color != 0 && Color.alpha(l.color) > 0 -> vivid(l.color)
-            else -> appColor
+        var base = appColor
+        if (on && byStatus) {
+            val hue = ((l!!.title + l.text).lowercase().hashCode().toLong() and 0xffffffffL) % 360L
+            base = Color.HSVToColor(floatArrayOf(hue.toFloat(), 0.6f, 0.78f))
         }
-        background = InsetDrawable(rounded(color, dp(999).toFloat()), dp(3))
+        val bg = if (on) soft(base, 0.55f) else soft(base, 0.82f)
+        val ink = darker(base, 0.45f)
+        background = InsetDrawable(GradientDrawable().apply { setColor(bg); cornerRadius = dp(28).toFloat() }, dp(3))
+        title.setTextColor(ink)
+        text.setTextColor((ink and 0x00FFFFFF) or 0xCC000000.toInt())
+        appName.setTextColor(ink)
+        glyph.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(soft(base, 0.3f)) }
+        if (repo.mono(key) != null) glyph.setColorFilter(darker(base, 0.35f))
         title.text = if (on) l!!.title.ifBlank { repo.label(key) } else repo.label(key)
-        text.text = if (on) l!!.text else "Off · tap to open"
+        text.text = if (on) l!!.text else "No new notifications"
+        val n = Badges.countFor(listOf(key))
+        count.visibility = if (n > 0) VISIBLE else GONE
+        count.text = if (n > 99) "99+" else "$n"
+        count.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(darker(base, 0.6f)) }
         val a = l?.actions?.firstOrNull()
         action.visibility = if (a != null) VISIBLE else GONE
         if (a != null) {
             action.text = a.first
+            action.setTextColor(ink)
+            action.background = GradientDrawable().apply { setColor(soft(base, 0.3f)); cornerRadius = dp(999).toFloat() }
             action.setOnClickListener { send(a.second) }
         }
-    }
-
-    /** A distinct colour for each status (e.g. each VPN location gets its own colour). */
-    private fun statusColor(s: String): Int {
-        val hue = ((s.lowercase().hashCode().toLong() and 0xffffffffL) % 360L).toFloat()
-        return Color.HSVToColor(floatArrayOf(hue, 0.6f, 0.78f))
-    }
-
-    private fun vivid(c: Int): Int {
-        val hsv = FloatArray(3)
-        Color.colorToHSV(c, hsv)
-        hsv[1] = hsv[1].coerceIn(0.45f, 0.85f)
-        hsv[2] = hsv[2].coerceIn(0.55f, 0.85f)
-        return Color.HSVToColor(hsv)
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         LiveStore.add(listener)
+        Badges.addListener(listener)
         update()
     }
 
     override fun onDetachedFromWindow() {
         LiveStore.remove(listener)
+        Badges.removeListener(listener)
         super.onDetachedFromWindow()
     }
 }

@@ -58,6 +58,50 @@ class BedsideClockActivity : Activity() {
     private lateinit var dots: LinearLayout
     private lateinit var sheet: FrameLayout
     private lateinit var sheetBody: LinearLayout
+    private var minutes = 0
+    private var lastMotion = System.currentTimeMillis()
+    private var asleep = false
+    private var sensors: android.hardware.SensorManager? = null
+    private val gravity = FloatArray(3)
+    private val motion = object : android.hardware.SensorEventListener {
+        override fun onSensorChanged(e: android.hardware.SensorEvent) {
+            // High-pass: ignore gravity, react to a bump or pick-up.
+            var mag = 0f
+            for (i in 0..2) {
+                gravity[i] = 0.85f * gravity[i] + 0.15f * e.values[i]
+                val d = e.values[i] - gravity[i]
+                mag += d * d
+            }
+            if (mag > 0.6f) wake()
+        }
+        override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) {}
+    }
+
+    /** At night the clock fades to black after a couple of minutes and comes back on motion or a tap. */
+    private fun night(): Boolean {
+        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        return Prefs.bool(this, "clock_night_fade", true) && (h >= 22 || h < 7)
+    }
+
+    private fun checkIdle() {
+        if (!asleep && night() && System.currentTimeMillis() - lastMotion > 120_000) {
+            asleep = true
+            (face.parent as View).animate().alpha(0f).setDuration(1500).start()
+        }
+    }
+
+    private fun wake() {
+        lastMotion = System.currentTimeMillis()
+        if (asleep) {
+            asleep = false
+            (face.parent as View).animate().alpha(1f).setDuration(400).start()
+        }
+        main.removeCallbacks(idleCheck)
+        main.postDelayed(idleCheck, 121_000)
+    }
+
+    private val idleCheck = Runnable { checkIdle() }
+
     private var levelIdx = 1
     private val levels = floatArrayOf(0.01f, 0.06f, 0.2f)
 
@@ -65,6 +109,13 @@ class BedsideClockActivity : Activity() {
         override fun run() {
             face.invalidate()
             updateAlarm()
+            // Burn-in protection: every 5 minutes nudge everything a few pixels (too small to notice).
+            if (++minutes % 5 == 0) {
+                val d = dp(4)
+                face.translationX = kotlin.random.Random.nextInt(-d, d + 1).toFloat()
+                face.translationY = kotlin.random.Random.nextInt(-d, d + 1).toFloat()
+            }
+            checkIdle()
             main.postDelayed(this, 1000L * (60 - (System.currentTimeMillis() / 1000 % 60)).coerceAtLeast(1))
         }
     }
@@ -163,7 +214,14 @@ class BedsideClockActivity : Activity() {
                 return true
             }
         })
-        root.setOnTouchListener { _, e -> detector.onTouchEvent(e); true }
+        root.setOnTouchListener { _, e ->
+            if (asleep) {
+                if (e.actionMasked == MotionEvent.ACTION_DOWN) wake()
+                return@setOnTouchListener true
+            }
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) wake()
+            detector.onTouchEvent(e); true
+        }
         setContentView(root)
         window.insetsController?.let {
             it.hide(WindowInsets.Type.systemBars())
@@ -182,6 +240,11 @@ class BedsideClockActivity : Activity() {
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { updateBattery(it) }
         Badges.addListener(badgeListener)
         updateApps()
+        sensors = getSystemService(android.hardware.SensorManager::class.java)
+        sensors?.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER)?.let {
+            sensors?.registerListener(motion, it, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
+        }
+        wake()
     }
 
     override fun onPause() {
@@ -191,6 +254,8 @@ class BedsideClockActivity : Activity() {
         } catch (_: Exception) {
         }
         Badges.removeListener(badgeListener)
+        sensors?.unregisterListener(motion)
+        main.removeCallbacks(idleCheck)
         super.onPause()
     }
 
@@ -326,8 +391,29 @@ class BedsideClockActivity : Activity() {
             lock?.let { row.addView(lockCard(it), LinearLayout.LayoutParams(0, -1, 1f).apply { if (climate != null) marginStart = dp(12) }) }
             sheetBody.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
         }
+        // Whole lights only: skip "Segment 2", DreamView and similar sub-parts of a light.
         val lights = all.filter { it.optString("entity_id").startsWith("light.") && it.optString("state") != "unavailable" }
+            .filter { o -> val n = name(o); !Regex("(?i)segment\\s*\\d+|dreamview|music mode").containsMatchIn(n) }
             .sortedBy { name(it).lowercase() }
+        // Bedtime routine: a script or scene with bed / night / sleep in its name.
+        val bedtime = all.firstOrNull { o ->
+            val id = o.optString("entity_id")
+            (id.startsWith("script.") || id.startsWith("scene.")) && Regex("(?i)bed|night|sleep").containsMatchIn(id + " " + name(o))
+        }
+        bedtime?.let { o ->
+            val id = o.optString("entity_id")
+            sheetBody.addView(TextView(this).apply {
+                text = "🌙  " + name(o)
+                textSize = 17f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+                setPadding(0, dp(18), 0, dp(18))
+                background = GradientDrawable().apply { setColor(0xFF3B3470.toInt()); cornerRadius = dp(999).toFloat() }
+                setOnClickListener {
+                    call(id.substringBefore('.'), "turn_on", id)
+                    text = "🌙  Goodnight"
+                    main.postDelayed({ hideSheet() }, 900)
+                }
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
+        }
         if (lights.isEmpty()) sheetBody.addView(label("No lights found"))
         var row: LinearLayout? = null
         lights.forEachIndexed { i, o ->
@@ -335,51 +421,21 @@ class BedsideClockActivity : Activity() {
                 row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                 sheetBody.addView(row, LinearLayout.LayoutParams(-1, -2).apply { if (i > 0) topMargin = dp(12) })
             }
-            row?.addView(lightCard(o), LinearLayout.LayoutParams(0, -2, 1f).apply { if (i % 2 == 1) marginStart = dp(12) })
+            row?.addView(lightCard(o), LinearLayout.LayoutParams(0, dp(84), 1f).apply { if (i % 2 == 1) marginStart = dp(12) })
         }
     }
 
-    /** A light: tap the name to switch it, drag the slider to dim it. */
+    /** A light: the whole card is the dimmer. Tap to switch, slide sideways to set brightness. */
     private fun lightCard(o: JSONObject): View {
         val id = o.optString("entity_id")
-        var on = o.optString("state") == "on"
-        val bri = o.optJSONObject("attributes")?.optInt("brightness", if (on) 255 else 0) ?: 0
-        val c = card()
-        val title = TextView(this).apply { text = name(o); textSize = 15f; maxLines = 1; typeface = Typeface.DEFAULT_BOLD }
-        val pct = TextView(this).apply { textSize = 13f }
-        val bar = SeekBar(this).apply { max = 100; progress = if (on) (bri * 100 / 255).coerceAtLeast(1) else 0 }
-        fun paint() {
-            val bg = c.background as GradientDrawable
-            bg.setColor(if (on) 0xFF3A3221.toInt() else 0xFF1D2025.toInt())
-            title.setTextColor(if (on) 0xFFFFD27A.toInt() else 0xFFE9ECF1.toInt())
-            pct.setTextColor(SOFT)
-            pct.text = if (on) "${bar.progress}%" else "Off"
-            bar.progressTintList = android.content.res.ColorStateList.valueOf(if (on) 0xFFFFD27A.toInt() else 0xFF5A5F68.toInt())
-            bar.thumbTintList = bar.progressTintList
-        }
-        title.setOnClickListener {
-            on = !on
-            if (on && bar.progress == 0) bar.progress = 100
-            paint()
-            call("light", if (on) "turn_on" else "turn_off", id)
-        }
-        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                if (fromUser) { on = p > 0; paint() }
+        val on = o.optString("state") == "on"
+        val bri = o.optJSONObject("attributes")?.optInt("brightness", 255) ?: 255
+        return LightTile(this, name(o), on, if (on) (bri * 100 / 255).coerceIn(1, 100) else 0) { isOn, pct ->
+            when {
+                !isOn || pct == 0 -> call("light", "turn_off", id)
+                else -> call("light", "turn_on", id, JSONObject().put("brightness_pct", pct))
             }
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {
-                val p = bar.progress
-                if (p == 0) call("light", "turn_off", id) else call("light", "turn_on", id, JSONObject().put("brightness_pct", p))
-            }
-        })
-        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        top.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-        top.addView(pct)
-        c.addView(top)
-        c.addView(bar, LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(4) })
-        paint()
-        return c
+        }.apply { layoutParams = LinearLayout.LayoutParams(-1, dp(84)) }
     }
 
     private fun lockCard(o: JSONObject): View {
@@ -457,6 +513,70 @@ class BedsideClockActivity : Activity() {
 
     companion object {
         private const val SOFT = 0x99CFE3F0.toInt()
+    }
+}
+
+/** A light as one big dimmer: grey when off, amber fill showing the brightness when on. */
+class LightTile(
+    ctx: Context, private val title: String, private var on: Boolean, private var pct: Int,
+    private val onChange: (Boolean, Int) -> Unit,
+) : View(ctx) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var downX = 0f
+    private var downY = 0f
+    private var sliding = false
+    private val slop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
+
+    override fun onDraw(c: Canvas) {
+        val r = dp(22).toFloat()
+        p.color = 0xFF1D2025.toInt()
+        c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, p)
+        if (on && pct > 0) {
+            c.save()
+            c.clipRect(0f, 0f, width * pct / 100f, height.toFloat())
+            p.color = 0xFFE0A146.toInt()
+            c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, p)
+            c.restore()
+        }
+        p.textSize = dp(16).toFloat(); p.typeface = Typeface.DEFAULT_BOLD
+        p.color = if (on) 0xFF1B1405.toInt() else 0xFFB8BEC8.toInt()
+        p.textAlign = Paint.Align.LEFT
+        val avail = width - dp(90)
+        var t = title
+        while (t.length > 3 && p.measureText(t) > avail) t = t.dropLast(2) + "…"
+        c.drawText(t, dp(18).toFloat(), height / 2f + dp(6), p)
+        p.textAlign = Paint.Align.RIGHT; p.typeface = Typeface.DEFAULT
+        p.color = if (on && pct > 85) 0xFF1B1405.toInt() else 0xFFB8BEC8.toInt()
+        c.drawText(if (on) "$pct%" else "Off", width - dp(18).toFloat(), height / 2f + dp(6), p)
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; sliding = false; return true }
+            MotionEvent.ACTION_MOVE -> {
+                if (!sliding && abs(e.x - downX) > slop && abs(e.x - downX) > abs(e.y - downY)) {
+                    sliding = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                if (sliding) {
+                    pct = (e.x / width * 100).roundToInt().coerceIn(0, 100)
+                    on = pct > 0
+                    invalidate()
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                if (sliding) {
+                    onChange(on, pct)
+                } else if (abs(e.x - downX) < slop && abs(e.y - downY) < slop) {
+                    on = !on
+                    if (on && pct == 0) pct = 100
+                    performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+                    invalidate()
+                    onChange(on, pct)
+                }
+            }
+        }
+        return true
     }
 }
 

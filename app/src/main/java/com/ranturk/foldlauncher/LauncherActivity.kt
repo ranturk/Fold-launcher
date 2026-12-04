@@ -749,7 +749,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             opt("Add Fold widget…") { foldWidgetMenu(if (right) pagerCount() - 1 else 0, cx, cy) },
             opt("Add media player") { place(Item(Item.MEDIA), min(fc, FEED_SCALE * 4), FEED_SCALE * 2) },
             opt("Add section label") { labelDialog("") { t -> place(Item(Item.LABEL, title = t), min(fc, FEED_SCALE * 2), 1) } },
-            opt("Add live app bubble…") { pickApp { k -> place(Item(Item.LIVE, key = k), min(fc, FEED_SCALE * 3), FEED_SCALE) } },
+            opt("Add live app bubble…") { pickApp { k -> place(Item(Item.LIVE, key = k), min(fc, FEED_SCALE * 3), FEED_SCALE * 2) } },
         )
         if (!hasJarvis()) opts += opt("Add Jarvis") { place(Item(Item.JARVIS), FEED_SCALE * 2, FEED_SCALE * 2) }
         opts += opt("Launcher settings") { startActivity(Intent(this, SettingsActivity::class.java)) }
@@ -1090,7 +1090,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     /** Temporary on-screen diagnostics for the long-press problem (Settings: "Touch diagnostics"). */
     override fun onDebug(msg: String) {
-        if (Prefs.bool(this, "touch_debug", true)) Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        if (Prefs.bool(this, "touch_debug", false)) Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
     private fun startDrag(v: View, src: DragSrc, item: Item?, key: String?, srcIndex: Int, folder: FolderRef? = null) {
@@ -1290,10 +1290,12 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
     }
 
+    private var dwellSlot = -2
+
     private fun scheduleTrayOpen() {
         if (trayOpenPending || panel.isOpen()) return
         trayOpenPending = true
-        handler.postDelayed(trayOpenRunnable, 700)
+        handler.postDelayed(trayOpenRunnable, 900)
     }
 
     private fun cancelTrayOpen() {
@@ -1320,7 +1322,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             }
             dockSlotHover(d, x)
             // Without the orb: hold over the dock (not on a drop spot) to open the tray.
-            if (orb == null && d.target == null && d.item?.type != Item.WIDGET) scheduleTrayOpen() else cancelTrayOpen()
+            if (orb == null && d.item?.type != Item.WIDGET) {
+                val spot = (d.target as? DropTarget.Dock)?.slot ?: -1
+                if (spot != dwellSlot) { cancelTrayOpen(); dwellSlot = spot }
+                scheduleTrayOpen()
+            } else cancelTrayOpen()
             return
         }
         cancelTrayOpen()
@@ -1741,7 +1747,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             }
         }
 
-        override fun onTouchEvent(e: MotionEvent): Boolean {
+        private fun handleTouchInner(e: MotionEvent): Boolean {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = e.x
@@ -1869,16 +1875,16 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 .withEndAction { v.elevation = 0f }.start()
         }
 
-        private fun handleTouch(e: MotionEvent): Boolean {
+        override fun onTouchEvent(e: MotionEvent): Boolean {
             if (e.actionMasked == MotionEvent.ACTION_DOWN) holding = false
-            val r = handleTouch(e)
+            val r = handleTouchInner(e)
             if (e.actionMasked == MotionEvent.ACTION_MOVE && mode == 5) follow(e.x - downX, e.y - downY)
             if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
                 val wasHolding = holding
                 if (mode == 5 || holding) settle()
                 holding = false
                 // Picked up with a long-press: letting go drops it and leaves edit mode.
-                if (wasHolding) postDelayed({ if (resizeFrame === this) dismissResize() }, 420)
+                if (wasHolding) postInvalidateDelayed(420)
             }
             return r
         }
@@ -2234,8 +2240,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             pickApp { k ->
                 val p = home.pages.getOrNull(page) ?: return@pickApp
                 val w = min(hc, 3 * FEED_SCALE)
-                val spot = if (fits(p, cx, cy, w, FEED_SCALE, null)) Pair(cx, cy) else findSpot(page, w, FEED_SCALE)
-                if (spot != null) { p.add(Item(Item.LIVE, key = k, x = spot.first, y = spot.second, w = w, h = FEED_SCALE)); saveAndRefresh() }
+                val h = 2 * FEED_SCALE
+                val spot = if (fits(p, cx, cy, w, h, null)) Pair(cx, cy) else findSpot(page, w, h)
+                if (spot != null) { p.add(Item(Item.LIVE, key = k, x = spot.first, y = spot.second, w = w, h = h)); saveAndRefresh() }
             }
         }
         opts += opt("Add section label") {
@@ -2575,6 +2582,12 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     /** Long-press on a widget or card: hold and drag to move it, or let go to edit the whole page. */
     private fun holdThenEdit(v: View, item: Item, index: Int) {
         if (drag != null || resizeFrame != null) return
+        if (item.type == Item.APP || item.type == Item.FOLDER) {
+            // Apps and folders can travel: other pages, the dock, the hidden tray row. Let go = edit mode.
+            startDrag(v, DragSrc.HOME, item, item.key, index)
+            if (drag?.moved == false) pendingPopup = { showResize(item) }
+            return
+        }
         v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
         showResize(item)
         resizeFrame?.beginHold(root.lastX, root.lastY)

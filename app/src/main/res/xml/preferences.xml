@@ -16,10 +16,15 @@
             app:key="double_tap_lock"
             app:title="Double-tap empty space to lock" />
         <SwitchPreferenceCompat
-            app:defaultValue="true"
+            app:defaultValue="false"
             app:key="touch_debug"
             app:summary="Short messages that show what a long-press did. Turn off once long-press works."
             app:title="Touch diagnostics" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:key="clock_night_fade"
+            app:summary="10 PM to 7 AM the bedside clock fades to black after 2 minutes and comes back when the phone is moved or tapped"
+            app:title="Bedside clock: sleep at night" />
         <Preference
             app:key="lock_service"
             app:summary="Turn on Fold Launcher in Accessibility so double-tap can lock the screen"
