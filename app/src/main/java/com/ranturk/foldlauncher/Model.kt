@@ -41,6 +41,8 @@ class Item(
         const val LABEL = "label"
         const val LIVE = "live"
         const val VPN = "vpn"
+        const val FLASH = "flash"
+        const val MAIL = "mail"
         val CARDS = setOf(WIDGET, MEDIA, INBOX, CALENDAR, WEATHER, HA)
 
         fun app(key: String) = Item(APP, key = key)

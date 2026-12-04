@@ -587,6 +587,12 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 tile.setOnLongClickListener { holdThenEdit(it, item, index); true }
                 tile
             }
+            Item.FLASH -> FlashlightButton(this).apply {
+                setOnLongClickListener { holdThenEdit(it, item, index); true }
+            }
+            Item.MAIL -> MailCard(this, repo, item.key ?: "com.microsoft.office.outlook").apply {
+                setOnLongClickListener { holdThenEdit(it, item, index); true }
+            }
             Item.VPN -> VpnTile(this, repo).apply {
                 setOnLongClickListener { holdThenEdit(it, item, index); true }
             }
@@ -794,7 +800,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 chooseHaEntity { id, name -> place(Item(Item.HA, key = id, title = name), 2, 1) }
             },
             opt("Media player") { place(Item(Item.MEDIA), wide, 1) },
-            opt("VPN (ExpressVPN)") { place(Item(Item.VPN), wide, 1) },
+            opt("VPN button (ExpressVPN)") { place(Item(Item.VPN), 1, 2) },
+            opt("VPN card (wide)") { place(Item(Item.VPN), wide, 1) },
+            opt("Flashlight button") { place(Item(Item.FLASH), 1, 2) },
+            opt("Email card (Outlook)") { place(Item(Item.MAIL, key = "com.microsoft.office.outlook"), 2, 2) },
         ))
     }
 

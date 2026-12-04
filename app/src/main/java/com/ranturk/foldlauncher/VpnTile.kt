@@ -30,7 +30,8 @@ class VpnTile(ctx: Context, private val repo: AppRepository) : View(ctx) {
     private val cm = ctx.getSystemService(ConnectivityManager::class.java)
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private var vpnOn = false
-    private val key: String? = repo.apps.keys.firstOrNull { it.contains("expressvpn", true) }
+    private val key: String? = repo.apps.keys.firstOrNull { it.startsWith("com.expressvpn.vpn/") }
+        ?: repo.apps.keys.firstOrNull { it.contains("expressvpn", true) && !it.contains("identity", true) && !it.contains("keys", true) }
         ?: repo.apps.keys.firstOrNull { it.substringBefore('/').contains("vpn", true) }
     private val pkg get() = key?.substringBefore('/')
     private val power = RectF()
@@ -85,7 +86,27 @@ class VpnTile(ctx: Context, private val repo: AppRepository) : View(ctx) {
         return Color.HSVToColor(floatArrayOf(hue, 0.62f, 0.72f))
     }
 
+    /** Square / tall: just ExpressVPN-style power symbol, green when connected, red when not. */
+    private fun drawCompact(c: Canvas) {
+        val i = dp(3).toFloat()
+        val r = min(width, height) / 2f - i
+        p.color = if (vpnOn) 0xFF2BB673.toInt() else 0xFFDA3B3B.toInt()
+        c.drawRoundRect(i, i, width - i, height - i, r, r, p)
+        val cx = width / 2f
+        val cy = height / 2f
+        val ir = min(width, height) * 0.2f
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = ir * 0.28f
+        p.strokeCap = Paint.Cap.ROUND
+        p.color = Color.WHITE
+        c.drawArc(cx - ir, cy - ir, cx + ir, cy + ir, -60f, 300f, false, p)
+        c.drawLine(cx, cy - ir * 1.2f, cx, cy - ir * 0.15f, p)
+        p.style = Paint.Style.FILL
+        power.set(0f, 0f, width.toFloat(), height.toFloat())
+    }
+
     override fun onDraw(c: Canvas) {
+        if (width < height * 1.6f) { drawCompact(c); return }
         val w = width.toFloat()
         val h = height.toFloat()
         val r = min(dp(28).toFloat(), h / 2f)

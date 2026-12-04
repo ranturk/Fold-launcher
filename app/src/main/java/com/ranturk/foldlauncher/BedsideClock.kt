@@ -392,9 +392,27 @@ class BedsideClockActivity : Activity() {
             sheetBody.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
         }
         // Whole lights only: skip "Segment 2", DreamView and similar sub-parts of a light.
-        val lights = all.filter { it.optString("entity_id").startsWith("light.") && it.optString("state") != "unavailable" }
+        val lightObjs = all.filter { it.optString("entity_id").startsWith("light.") && it.optString("state") != "unavailable" }
             .filter { o -> val n = name(o); !Regex("(?i)segment\\s*\\d+|dreamview|music mode").containsMatchIn(n) }
-            .sortedBy { name(it).lowercase() }
+        // Rooms with several bulbs act as one: master bedroom, bathroom, and any "Lamp 1 / Lamp 2" style pairs.
+        fun groupName(n: String): String = when {
+            Regex("(?i)master\\s*bed").containsMatchIn(n) -> "Master bedroom"
+            Regex("(?i)bath").containsMatchIn(n) -> "Bathroom"
+            else -> n.replace(Regex("(?i)\\s*(\\d+|left|right|light\\s*\\d+|bulb\\s*\\d*)$"), "").trim().ifBlank { n }
+        }
+        fun dimmable(o: JSONObject): Boolean {
+            val a = o.optJSONObject("attributes") ?: return false
+            val modes = a.optJSONArray("supported_color_modes") ?: return a.has("brightness")
+            return (0 until modes.length()).any { modes.optString(it) != "onoff" }
+        }
+        val lights = lightObjs.groupBy { groupName(name(it)) }.map { (g, list) ->
+            val on = list.filter { it.optString("state") == "on" }
+            val pct = on.maxOfOrNull { (it.optJSONObject("attributes")?.optInt("brightness", 255) ?: 255) * 100 / 255 } ?: 0
+            LightEntry(g, "light", list.map { it.optString("entity_id") }, on.isNotEmpty(), pct.coerceIn(if (on.isEmpty()) 0 else 1, 100), list.all { dimmable(it) })
+        } + all.filter { o ->
+            o.optString("entity_id").startsWith("switch.") && Regex("(?i)kitchen|dining|dinning|living").containsMatchIn(name(o))
+        }.map { LightEntry(name(it), "switch", listOf(it.optString("entity_id")), it.optString("state") == "on", 100, false) }
+        val sortedLights = lights.sortedBy { it.name.lowercase() }
         // Bedtime routine: a script or scene with bed / night / sleep in its name.
         val bedtime = all.firstOrNull { o ->
             val id = o.optString("entity_id")
@@ -416,12 +434,23 @@ class BedsideClockActivity : Activity() {
         }
         if (lights.isEmpty()) sheetBody.addView(label("No lights found"))
         var row: LinearLayout? = null
-        lights.forEachIndexed { i, o ->
+        sortedLights.forEachIndexed { i, o ->
             if (i % 2 == 0) {
                 row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                 sheetBody.addView(row, LinearLayout.LayoutParams(-1, -2).apply { if (i > 0) topMargin = dp(12) })
             }
-            row?.addView(lightCard(o), LinearLayout.LayoutParams(0, dp(84), 1f).apply { if (i % 2 == 1) marginStart = dp(12) })
+            row?.addView(entryTile(o), LinearLayout.LayoutParams(0, dp(84), 1f).apply { if (i % 2 == 1) marginStart = dp(12) })
+        }
+    }
+
+    class LightEntry(val name: String, val domain: String, val ids: List<String>, val on: Boolean, val pct: Int, val dimmable: Boolean)
+
+    /** One tile for a light, a room of lights, or a switch. Dimmable ones slide; the rest just tap. */
+    private fun entryTile(e: LightEntry): View = LightTile(this, e.name, e.on, if (e.on) e.pct else 0, e.dimmable) { isOn, pct ->
+        for (id in e.ids) when {
+            !isOn || pct == 0 -> call(e.domain, "turn_off", id)
+            e.domain == "light" && e.dimmable -> call("light", "turn_on", id, JSONObject().put("brightness_pct", pct))
+            else -> call(e.domain, "turn_on", id)
         }
     }
 
@@ -519,6 +548,7 @@ class BedsideClockActivity : Activity() {
 /** A light as one big dimmer: grey when off, amber fill showing the brightness when on. */
 class LightTile(
     ctx: Context, private val title: String, private var on: Boolean, private var pct: Int,
+    private val dimmable: Boolean = true,
     private val onChange: (Boolean, Int) -> Unit,
 ) : View(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -533,7 +563,7 @@ class LightTile(
         c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, p)
         if (on && pct > 0) {
             c.save()
-            c.clipRect(0f, 0f, width * pct / 100f, height.toFloat())
+            c.clipRect(0f, 0f, width * (if (dimmable) pct else 100) / 100f, height.toFloat())
             p.color = 0xFFE0A146.toInt()
             c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, p)
             c.restore()
@@ -547,14 +577,15 @@ class LightTile(
         c.drawText(t, dp(18).toFloat(), height / 2f + dp(6), p)
         p.textAlign = Paint.Align.RIGHT; p.typeface = Typeface.DEFAULT
         p.color = if (on && pct > 85) 0xFF1B1405.toInt() else 0xFFB8BEC8.toInt()
-        c.drawText(if (on) "$pct%" else "Off", width - dp(18).toFloat(), height / 2f + dp(6), p)
+        p.color = if (on && (pct > 85 || !dimmable)) 0xFF1B1405.toInt() else 0xFFB8BEC8.toInt()
+        c.drawText(if (!on) "Off" else if (dimmable) "$pct%" else "On", width - dp(18).toFloat(), height / 2f + dp(6), p)
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; sliding = false; return true }
             MotionEvent.ACTION_MOVE -> {
-                if (!sliding && abs(e.x - downX) > slop && abs(e.x - downX) > abs(e.y - downY)) {
+                if (dimmable && !sliding && abs(e.x - downX) > slop && abs(e.x - downX) > abs(e.y - downY)) {
                     sliding = true
                     parent?.requestDisallowInterceptTouchEvent(true)
                 }

@@ -1,0 +1,237 @@
+package com.ranturk.foldlauncher
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.os.Handler
+import android.os.Looper
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.animation.PathInterpolator
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import kotlin.math.min
+
+/** A one-tap round button (circle when square, capsule when stretched) that glows when on. */
+open class ToggleBubble(ctx: Context, private val icon: Drawable?, private val onColor: Int, private val offColor: Int) : View(ctx) {
+    protected val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    var on = false
+        set(v) {
+            if (field == v) return
+            field = v
+            ValueAnimator.ofFloat(mix, if (v) 1f else 0f).apply {
+                duration = 260
+                addUpdateListener { mix = it.animatedValue as Float; invalidate() }
+                start()
+            }
+        }
+    private var mix = 0f
+    var onTap: () -> Unit = {}
+
+    private fun blend(a: Int, b: Int, t: Float) = Color.argb(
+        (Color.alpha(a) + (Color.alpha(b) - Color.alpha(a)) * t).toInt(),
+        (Color.red(a) + (Color.red(b) - Color.red(a)) * t).toInt(),
+        (Color.green(a) + (Color.green(b) - Color.green(a)) * t).toInt(),
+        (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t).toInt(),
+    )
+
+    override fun onDraw(c: Canvas) {
+        val i = dp(3).toFloat()
+        val r = min(width, height) / 2f - i
+        p.color = blend(offColor, onColor, mix)
+        c.drawRoundRect(i, i, width - i, height - i, r, r, p)
+        val s = (min(width, height) * 0.42f).toInt()
+        icon?.let {
+            it.setTint(blend(0xFFB8BEC8.toInt(), Color.WHITE, mix))
+            it.setBounds((width - s) / 2, (height - s) / 2, (width + s) / 2, (height + s) / 2)
+            it.draw(c)
+        }
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
+            MotionEvent.ACTION_CANCEL -> animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+            MotionEvent.ACTION_UP -> {
+                animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+                if (e.eventTime - e.downTime < 400) {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+                    onTap()
+                }
+            }
+        }
+        return true
+    }
+}
+
+/** Flashlight on/off. */
+class FlashlightButton(ctx: Context) : ToggleBubble(ctx, ctx.getDrawable(R.drawable.ic_flash)?.mutate(), 0xFFF2B33D.toInt(), 0xFF2A2D33.toInt()) {
+    private val cam = ctx.getSystemService(CameraManager::class.java)
+    private val camId = try {
+        cam?.cameraIdList?.firstOrNull { cam.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
+    } catch (e: Exception) {
+        null
+    }
+    private val cb = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(id: String, enabled: Boolean) {
+            if (id == camId) on = enabled
+        }
+    }
+
+    init {
+        onTap = {
+            try {
+                camId?.let { cam?.setTorchMode(it, !on) }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        cam?.registerTorchCallback(cb, Handler(Looper.getMainLooper()))
+    }
+
+    override fun onDetachedFromWindow() {
+        cam?.unregisterTorchCallback(cb)
+        super.onDetachedFromWindow()
+    }
+}
+
+/**
+ * Square email card for one mail app (Outlook by default): the newest unread emails take turns,
+ * gently sliding and fading every few seconds; unread count in the bottom right.
+ */
+class MailCard(ctx: Context, private val repo: AppRepository, private val pkg: String) : FrameLayout(ctx) {
+    private val main = Handler(Looper.getMainLooper())
+    private val pages = arrayOf(page(), page())
+    private var front = 0
+    private var idx = 0
+    private val count = TextView(ctx)
+    private val appKey = repo.apps.keys.firstOrNull { it.startsWith("$pkg/") }
+    private val base = vividColor(appKey?.let { repo.icon(it) })
+    private val listener = { main.post { show(false) } }
+    private val cycle = object : Runnable {
+        override fun run() {
+            if (mails().size > 1) { idx = (idx + 1) % mails().size; show(true) }
+            main.postDelayed(this, 6000)
+        }
+    }
+
+    private fun mails() = MailStore.mails.filter { it.pkg == pkg }.take(5)
+
+    private fun page() = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(18), dp(16), dp(18), dp(0))
+    }
+
+    init {
+        val soft = Color.rgb(
+            (Color.red(base) + (255 - Color.red(base)) * 0.62f).toInt(),
+            (Color.green(base) + (255 - Color.green(base)) * 0.62f).toInt(),
+            (Color.blue(base) + (255 - Color.blue(base)) * 0.62f).toInt(),
+        )
+        background = InsetDrawable(GradientDrawable().apply { setColor(soft); cornerRadius = dp(28).toFloat() }, dp(3))
+        clipToOutline = true
+        pages.forEach { addView(it, LayoutParams(-1, -1)) }
+        val bottom = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val ic = ImageView(ctx).apply {
+            val mono = appKey?.let { repo.mono(it) }
+            setImageDrawable(mono ?: appKey?.let { repo.icon(it) })
+            if (mono != null) { setColorFilter(darker(0.4f)); setPadding(dp(5), dp(5), dp(5), dp(5)) }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x33FFFFFF) }
+        }
+        bottom.addView(ic, LinearLayout.LayoutParams(dp(30), dp(30)))
+        bottom.addView(TextView(ctx).apply {
+            text = appKey?.let { repo.label(it) } ?: "Mail"; textSize = 13f; setTextColor(darker(0.4f))
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        count.textSize = 13f
+        count.typeface = android.graphics.Typeface.DEFAULT_BOLD
+        count.gravity = Gravity.CENTER
+        count.setTextColor(Color.WHITE)
+        count.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(darker(0.55f)) }
+        bottom.addView(count, LinearLayout.LayoutParams(dp(32), dp(32)))
+        addView(bottom, LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(16), 0, dp(16), dp(14)) })
+        setOnClickListener {
+            val m = mails().getOrNull(idx)
+            try {
+                if (m?.intent != null) m.intent.send() else appKey?.let { repo.launch(it, this) }
+            } catch (e: Exception) {
+                appKey?.let { repo.launch(it, this) }
+            }
+        }
+        isLongClickable = true
+        show(false)
+    }
+
+    private fun darker(f: Float) = Color.rgb((Color.red(base) * f).toInt(), (Color.green(base) * f).toInt(), (Color.blue(base) * f).toInt())
+
+    private fun fill(v: LinearLayout, m: MailStore.Mail?) {
+        v.removeAllViews()
+        val ink = darker(0.4f)
+        v.addView(TextView(context).apply {
+            text = m?.sender ?: "All caught up"
+            textSize = 16f; typeface = android.graphics.Typeface.DEFAULT_BOLD; setTextColor(ink)
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+        })
+        v.addView(TextView(context).apply {
+            text = m?.subject ?: "No new email"
+            textSize = 13.5f; setTextColor((ink and 0x00FFFFFF) or 0xCC000000.toInt())
+            maxLines = 4; ellipsize = TextUtils.TruncateAt.END
+            setLineSpacing(0f, 1.1f)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        if (m != null) v.addView(TextView(context).apply {
+            text = android.text.format.DateUtils.getRelativeTimeSpanString(m.time, System.currentTimeMillis(), 60_000)
+            textSize = 11.5f; setTextColor((ink and 0x00FFFFFF) or 0x88000000.toInt())
+        }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
+    }
+
+    private fun show(animate: Boolean) {
+        val list = mails()
+        if (idx >= list.size) idx = 0
+        val n = appKey?.let { Badges.countFor(listOf(it)) }?.takeIf { it > 0 } ?: list.size
+        count.visibility = if (n > 0) VISIBLE else GONE
+        count.text = if (n > 99) "99+" else "$n"
+        val m = list.getOrNull(idx)
+        if (!animate) {
+            fill(pages[front], m)
+            pages[front].alpha = 1f; pages[front].translationY = 0f
+            pages[1 - front].alpha = 0f
+            return
+        }
+        val out = pages[front]
+        front = 1 - front
+        val inn = pages[front]
+        fill(inn, m)
+        val ease = PathInterpolator(0.2f, 0f, 0f, 1f)
+        inn.alpha = 0f; inn.translationY = dp(14).toFloat()
+        inn.animate().alpha(1f).translationY(0f).setDuration(700).setInterpolator(ease).start()
+        out.animate().alpha(0f).translationY(-dp(14).toFloat()).setDuration(600).setInterpolator(ease).start()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        MailStore.addListener(listener)
+        Badges.addListener(listener)
+        main.postDelayed(cycle, 6000)
+        show(false)
+    }
+
+    override fun onDetachedFromWindow() {
+        MailStore.removeListener(listener)
+        Badges.removeListener(listener)
+        main.removeCallbacks(cycle)
+        super.onDetachedFromWindow()
+    }
+}
