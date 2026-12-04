@@ -1194,8 +1194,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             return
         }
 
-        val trayMode = trayShowing() && (d.src == DragSrc.TRAY || d.trayByDwell ||
-            (d.src == DragSrc.FOLDER && d.folder?.inDrawer == false))
+        val trayMode = trayShowing() && d.item?.type != Item.WIDGET &&
+            (d.src != DragSrc.FOLDER || d.folder?.inDrawer == false)
         if (trayMode) {
             trayModeHover(d, x, y)
             return
@@ -1276,7 +1276,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
         if (slot < 0) return
         val occ = home.dock.getOrNull(slot)
-        if (occ != null && occ === d.item) return
+        if (occ != null && occ === d.item) {
+            // Resting on its own spot: hold here and the tray opens, so it can go into the second row.
+            if (orb == null) scheduleTrayOpen()
+            return
+        }
         // Within the dock, dropping on another app swaps the two.
         val ok = occ == null || d.src == DragSrc.DOCK ||
             (dragType(d) == Item.APP && (occ.type == Item.APP || occ.type == Item.FOLDER))
@@ -1316,7 +1320,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             }
             dockSlotHover(d, x)
             // Without the orb: hold over the dock (not on a drop spot) to open the tray.
-            if (orb == null && d.target == null && d.item?.type != Item.WIDGET && d.src != DragSrc.DOCK) scheduleTrayOpen() else cancelTrayOpen()
+            if (orb == null && d.target == null && d.item?.type != Item.WIDGET) scheduleTrayOpen() else cancelTrayOpen()
             return
         }
         cancelTrayOpen()
@@ -1801,7 +1805,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     item?.let { startX = it.x; startY = it.y }
                     // Remember where everything was, so pushed items glide back when you move on.
                     origin.clear()
-                    grid()?.items?.forEach { origin[it] = intArrayOf(it.x, it.y) }
+                    grid()?.items?.forEach { origin[it] = intArrayOf(it.x, it.y, it.w, it.h) }
+                    item?.let { sel -> itemViews[sel]?.let { selStart = intArrayOf(it.left, it.top) } }
                 }
                 MotionEvent.ACTION_MOVE -> when (mode) {
                     in 1..4 -> resizeTo(e.x, e.y)
@@ -1832,32 +1837,79 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
 
         private val origin = HashMap<Item, IntArray>()
+        var holding = false
+        private var selStart = intArrayOf(0, 0)
+
+        /** Edit mode opened by a long-press: the same finger keeps moving the item. */
+        fun beginHold(x: Float, y: Float) {
+            val sel = item ?: return
+            holding = true
+            mode = 5
+            downX = x; downY = y; lastY = y
+            startX = sel.x; startY = sel.y
+            origin.clear()
+            grid()?.items?.forEach { origin[it] = intArrayOf(it.x, it.y, it.w, it.h) }
+            itemViews[sel]?.let { selStart = intArrayOf(it.left, it.top) }
+        }
+
+        /** The selected tile glides under the finger; the grid snaps underneath it. */
+        private fun follow(dx: Float, dy: Float) {
+            val v = itemViews[item ?: return] ?: return
+            v.animate().cancel()
+            v.translationX = selStart[0] + dx - v.left
+            v.translationY = selStart[1] + dy - v.top
+            v.scaleX = 1.04f; v.scaleY = 1.04f
+            v.elevation = dp(12).toFloat()
+        }
+
+        private fun settle() {
+            val v = itemViews[item ?: return] ?: return
+            v.animate().translationX(0f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(380)
+                .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f))
+                .withEndAction { v.elevation = 0f }.start()
+        }
+
+        private fun handleTouch(e: MotionEvent): Boolean {
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) holding = false
+            val r = handleTouch(e)
+            if (e.actionMasked == MotionEvent.ACTION_MOVE && mode == 5) follow(e.x - downX, e.y - downY)
+            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
+                if (mode == 5 || holding) settle()
+                holding = false
+            }
+            return r
+        }
 
         /**
          * New spots for the other items when [sel] takes (nx, ny, nw, nh): anything in the way slides down
          * just below it, from where it started this gesture. Null if it can't fit.
          */
-        private fun reflow(g: Grid, sel: Item, nx: Int, ny: Int, nw: Int, nh: Int): Map<Item, Int>? {
+        private fun reflow(g: Grid, sel: Item, nx: Int, ny: Int, nw: Int, nh: Int): Map<Item, IntArray>? {
             val placed = mutableListOf(intArrayOf(nx, ny, nw, nh))
-            val out = HashMap<Item, Int>()
-            val others = g.items.filter { it !== sel }.sortedBy { (origin[it] ?: intArrayOf(it.x, it.y))[1] }
+            val out = HashMap<Item, IntArray>()
+            fun hits(x: Int, y: Int, w: Int, h: Int) = placed.any { r -> x < r[0] + r[2] && r[0] < x + w && y < r[1] + r[3] && r[1] < y + h }
+            val others = g.items.filter { it !== sel }.sortedBy { (origin[it] ?: intArrayOf(it.x, it.y, it.w, it.h))[1] }
             for (it in others) {
-                val ox = (origin[it] ?: intArrayOf(it.x, it.y))[0]
-                var y = (origin[it] ?: intArrayOf(it.x, it.y))[1]
-                if (ox != it.x) return null
-                var moved = true
-                while (moved) {
-                    moved = false
-                    for (r in placed) {
-                        if (ox < r[0] + r[2] && r[0] < ox + it.w && y < r[1] + r[3] && r[1] < y + it.h) {
-                            y = r[1] + r[3]
-                            moved = true
+                val o = origin[it] ?: intArrayOf(it.x, it.y, it.w, it.h)
+                var x = o[0]; var y = o[1]; var w = o[2]; val h = o[3]
+                if (hits(x, y, w, h)) {
+                    // First try squeezing it narrower beside the moving tile (widgets only, down to half width).
+                    val minW = if (it.type == Item.APP || it.type == Item.FOLDER) w else max(FEED_SCALE, (w + 1) / 2)
+                    val right = intArrayOf(nx + nw, y, x + w - (nx + nw), h)
+                    val left = intArrayOf(x, y, nx - x, h)
+                    val fit = listOf(right, left).firstOrNull { c -> c[2] >= minW && c[0] >= 0 && c[0] + c[2] <= g.cols && !hits(c[0], c[1], c[2], c[3]) }
+                    if (fit != null) {
+                        x = fit[0]; w = fit[2]
+                    } else {
+                        // Otherwise slide it down just below whatever is in the way.
+                        while (hits(x, y, w, h)) {
+                            y = placed.filter { r -> x < r[0] + r[2] && r[0] < x + w && y < r[1] + r[3] && r[1] < y + h }.maxOf { r -> r[1] + r[3] }
                         }
                     }
                 }
-                if (y + it.h > g.maxRows) return null
-                placed += intArrayOf(ox, y, it.w, it.h)
-                out[it] = y
+                if (y + h > g.maxRows) return null
+                placed += intArrayOf(x, y, w, h)
+                out[it] = intArrayOf(x, y, w, h)
             }
             return out
         }
@@ -1870,21 +1922,23 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             val cl = (itemViews[sel]?.parent as? CellLayout)
             if (cl == null) {
                 sel.x = nx; sel.y = ny; sel.w = nw; sel.h = nh
-                flow.forEach { (it, y) -> it.y = y }
+                flow.forEach { (it, r) -> it.x = r[0]; it.y = r[1]; it.w = r[2] }
                 editChanged = true
                 saveAndRefresh()
                 return
             }
             // Note where every view is now, apply the new layout, then slide each view from old to new.
             val before = HashMap<View, IntArray>()
-            for (i in 0 until cl.childCount) cl.getChildAt(i).let { before[it] = intArrayOf(it.left, it.top) }
+            // Where each tile is on screen right now (including any slide still in progress).
+            for (i in 0 until cl.childCount) cl.getChildAt(i).let { before[it] = intArrayOf(it.left + it.translationX.toInt(), it.top + it.translationY.toInt()) }
+            val selView = itemViews[sel]
             sel.x = nx; sel.y = ny; sel.w = nw; sel.h = nh
             (itemViews[sel]?.layoutParams as? CellLayout.LP)?.apply { cx = nx; cy = ny; sw = nw; sh = nh }
             var bottom = ny + nh
-            flow.forEach { (it, y) ->
-                it.y = y
-                bottom = max(bottom, y + it.h)
-                (itemViews[it]?.layoutParams as? CellLayout.LP)?.cy = y
+            flow.forEach { (it, r) ->
+                it.x = r[0]; it.y = r[1]; it.w = r[2]
+                bottom = max(bottom, r[1] + it.h)
+                (itemViews[it]?.layoutParams as? CellLayout.LP)?.apply { cx = r[0]; cy = r[1]; sw = r[2] }
             }
             if (isFeed(g) && bottom + FEED_SCALE > cl.rows) cl.rows = bottom + 3 * FEED_SCALE
             editChanged = true
@@ -1896,12 +1950,17 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                         if (v.parent !== cl) continue
                         val dx = (o[0] - v.left).toFloat()
                         val dy = (o[1] - v.top).toFloat()
+                        if (v === selView && mode == 5) {
+                            // The tile under the finger stays exactly where the finger has it.
+                            v.translationX = dx; v.translationY = dy
+                            continue
+                        }
                         if (dx == 0f && dy == 0f) continue
                         v.animate().cancel()
                         v.translationX = dx
                         v.translationY = dy
-                        v.animate().translationX(0f).translationY(0f).setDuration(420)
-                            .setInterpolator(android.view.animation.DecelerateInterpolator(1.2f)).start()
+                        v.animate().translationX(0f).translationY(0f).setDuration(520)
+                            .setInterpolator(android.view.animation.PathInterpolator(0.25f, 0.1f, 0.1f, 1f)).start()
                     }
                     return true
                 }
@@ -2513,9 +2572,12 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     /** Long-press on a widget or card: hold and drag to move it, or let go to edit the whole page. */
     private fun holdThenEdit(v: View, item: Item, index: Int) {
         if (drag != null || resizeFrame != null) return
-        startDrag(v, DragSrc.HOME, item, null, index)
-        if (drag?.moved == false) pendingPopup = { showResize(item) } else if (drag == null) showResize(item)
+        v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        showResize(item)
+        resizeFrame?.beginHold(root.lastX, root.lastY)
     }
+
+    override fun handoff(): View? = resizeFrame?.takeIf { it.holding }
 
     /** Short long-press menu: the main actions up top, everything you can add tucked into "Add…". */
     private fun compactMenu(opts: List<Pair<String, () -> Unit>>): List<Pair<String, () -> Unit>> {

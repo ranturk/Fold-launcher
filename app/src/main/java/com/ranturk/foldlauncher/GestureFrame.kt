@@ -19,6 +19,8 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
         fun onDragEnd(vy: Float)
         fun isItemDragging(): Boolean
         fun onDebug(msg: String) {}
+        /** A view that should receive the rest of the current touch (edit mode taking over a long-press). */
+        fun handoff(): View? = null
         fun onItemDrag(action: Int, x: Float, y: Float)
         fun onQuickTap(x: Float, y: Float)
     }
@@ -77,6 +79,21 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> removeCallbacks(lpRun)
         }
         val cb = callback
+        val h = cb?.handoff()
+        if (h != null && ev.actionMasked != MotionEvent.ACTION_DOWN) {
+            if (!stolen) {
+                val cancel = MotionEvent.obtain(ev)
+                cancel.action = MotionEvent.ACTION_CANCEL
+                cancelling = true
+                super.dispatchTouchEvent(cancel)
+                cancelling = false
+                cancel.recycle()
+                stolen = true
+            }
+            h.onTouchEvent(ev)
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) stolen = false
+            return true
+        }
         if (cb != null && cb.isItemDragging()) {
             if (!stolen) {
                 // Cancel whatever was handling the touch (an icon, the page scroller), then own the gesture.
