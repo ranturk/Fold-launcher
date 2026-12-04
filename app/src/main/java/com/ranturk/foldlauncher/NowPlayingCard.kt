@@ -155,10 +155,26 @@ class NowPlayingCard(
         render()
     }
 
+    /** Set by the launcher: only on the home pages, never over the big player or other screens. */
+    var allowed = true
+        set(v) {
+            if (field == v) return
+            field = v
+            render()
+        }
+    private var lastPlaying = 0L
+    private val recheck = Runnable { render() }
+
     private fun render() {
         val c = controller
         val md = c?.metadata
-        val show = c != null && md != null && alive(c)
+        val isPlaying = c?.playbackState?.state == PlaybackState.STATE_PLAYING
+        if (isPlaying) lastPlaying = System.currentTimeMillis()
+        // Paused music stays for 2 minutes (so you can resume), then the card goes away.
+        val recent = isPlaying || System.currentTimeMillis() - lastPlaying < 120_000
+        removeCallbacks(recheck)
+        if (!isPlaying && recent) postDelayed(recheck, 121_000)
+        val show = c != null && md != null && alive(c) && (persistent || recent)
         if (persistent && !show) {
             title.text = "Nothing playing"
             subtitle.text = "Tap to open your music"
@@ -178,10 +194,11 @@ class NowPlayingCard(
             play.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
         }
         if (persistent) return
-        if (show != shown) {
-            shown = show
-            visibility = if (show) VISIBLE else GONE
-            onShowChanged(show)
+        val vis = show && allowed
+        if (vis != shown) {
+            shown = vis
+            visibility = if (vis) VISIBLE else GONE
+            onShowChanged(vis)
         }
     }
 }

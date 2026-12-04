@@ -208,6 +208,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     override fun onResume() {
         super.onResume()
+        maybeRefreshWallpaper()
         if (needsRecreate) {
             needsRecreate = false
             recreate()
@@ -380,6 +381,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 root.requestApplyInsets()
             }, onOpen = { provider -> openMediaPlayer(provider) })
             nowPlaying = np
+            root.post { updateNowPlayingAllowed() }
             root.addView(np, root.indexOfChild(panel), FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP).apply {
                 setMargins(dp(12), 0, dp(12), 0)
             })
@@ -390,6 +392,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
                 dots.setPosition(position + positionOffset)
             }
+
+            override fun onPageSelected(position: Int) = updateNowPlayingAllowed()
         })
 
         root.setOnApplyWindowInsetsListener { _, insets ->
@@ -2556,6 +2560,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     override fun openMediaPlayer(provider: () -> MediaController?) {
         closeMediaSheet()
         val s = MediaSheet(this, provider, frostedBmp) { closeMediaSheet() }
+        nowPlaying?.allowed = false
         s.applyInsets(topInset, navBottom)
         root.addView(s, FrameLayout.LayoutParams(MATCH, MATCH))
         mediaSheet = s
@@ -2564,10 +2569,31 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         s.animate().alpha(1f).translationY(0f).setDuration(220).start()
     }
 
+    /** The small player only shows on the home pages, not widget pages, and not over the big player. */
+    private fun updateNowPlayingAllowed() {
+        val pos = pager.currentItem
+        nowPlaying?.allowed = mediaSheet == null && pos >= 1 && pos <= home.pages.size
+    }
+
+    /** If today's wallpaper hasn't arrived (the phone can delay background work), fetch it now. */
+    private fun maybeRefreshWallpaper() {
+        if (!Prefs.bool(this, "bing_enabled", true)) return
+        val sp = Prefs.sp(this)
+        val now = java.util.Calendar.getInstance()
+        if (now.get(java.util.Calendar.HOUR_OF_DAY) < 5) return
+        val last = java.util.Calendar.getInstance().apply { timeInMillis = sp.getLong("bing_updated", 0) }
+        val sameDay = last.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR) &&
+            last.get(java.util.Calendar.DAY_OF_YEAR) == now.get(java.util.Calendar.DAY_OF_YEAR)
+        if (sameDay || System.currentTimeMillis() - sp.getLong("bing_checked", 0) < 3600_000) return
+        sp.edit().putLong("bing_checked", System.currentTimeMillis()).apply()
+        BingWallpaper.runNow(this)
+    }
+
     private fun closeMediaSheet() {
         val s = mediaSheet ?: return
         mediaSheet = null
         root.removeView(s)
+        updateNowPlayingAllowed()
     }
 
     /** Page-level long-press: anything other than apps and folders goes to hold-to-move / edit mode. */
