@@ -97,7 +97,7 @@ class JarvisCoreCard extends HTMLElement {
 
   _resize() {
     const r = this._ca.getBoundingClientRect();
-    this._dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this._dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     this._w = r.width; this._h = r.height;
     [this._ca, this._ch].forEach((c) => { c.width = Math.max(1, Math.round(r.width * this._dpr)); c.height = Math.max(1, Math.round(r.height * this._dpr)); });
     this._A.setTransform(this._dpr, 0, 0, this._dpr, 0, 0);
@@ -107,7 +107,7 @@ class JarvisCoreCard extends HTMLElement {
 
   connectedCallback() { if (this._root) this._start(); }
   disconnectedCallback() { cancelAnimationFrame(this._raf); this._raf = null; }
-  _start() { if (this._raf) return; const loop = () => { this._draw(); this._raf = requestAnimationFrame(loop); }; this._raf = requestAnimationFrame(loop); }
+  _start() { if (this._raf) return; let last = 0; const loop = (ts) => { if (ts - last > 30) { last = ts; this._draw(); } this._raf = requestAnimationFrame(loop); }; this._raf = requestAnimationFrame(loop); }
 
   _stats() {
     const s = this._hass && this._hass.states; if (!s) return;

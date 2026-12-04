@@ -47,3 +47,18 @@ fun decodeSampled(f: File, targetH: Int): Bitmap? = try {
 } catch (e: Throwable) {
     null
 }
+
+/** A heavily blurred copy made by shrinking the image twice; scaled back up it looks like frosted glass. */
+fun frosted(src: Bitmap?): Bitmap? {
+    if (src == null) return null
+    return try {
+        val a = Bitmap.createScaledBitmap(src, maxOf(1, src.width / 12), maxOf(1, src.height / 12), true)
+        val b = Bitmap.createScaledBitmap(a, maxOf(1, a.width / 3), maxOf(1, a.height / 3), true)
+        val c = Bitmap.createScaledBitmap(b, a.width, a.height, true)
+        if (a !== c) a.recycle()
+        if (b !== c) b.recycle()
+        c
+    } catch (e: Throwable) {
+        null
+    }
+}

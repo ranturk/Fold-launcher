@@ -121,7 +121,6 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
         }
 
         // Frosted glass: the wallpaper, blurred, held still while the sheet slides over it.
-        blur.setRenderEffect(RenderEffect.createBlurEffect(90f, 90f, Shader.TileMode.CLAMP))
         addView(blur, LayoutParams(MATCH, MATCH))
         tint.setBackgroundColor(SOLID_TINT)
         addView(tint, LayoutParams(MATCH, MATCH))

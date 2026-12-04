@@ -76,7 +76,6 @@ class MediaSheet(
 
         val bg = BackgroundView(ctx, 0)
         bg.setBitmap(wallpaper)
-        bg.setRenderEffect(RenderEffect.createBlurEffect(110f, 110f, Shader.TileMode.CLAMP))
         addView(bg, LayoutParams(MATCH, MATCH))
         addView(View(ctx).apply { setBackgroundColor(0x99000000.toInt()) }, LayoutParams(MATCH, MATCH))
 

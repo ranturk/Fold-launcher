@@ -143,6 +143,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private var folderOverlay: View? = null
     private var mediaSheet: MediaSheet? = null
     private var wallpaperBmp: Bitmap? = null
+    private var frostedBmp: Bitmap? = null
     private var navBottom = 0
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -189,7 +190,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         } catch (_: Exception) {
         }
         // Rebuild widget views after being away for a while; this clears "Problem loading widget".
-        if (lastStop > 0 && System.currentTimeMillis() - lastStop > 30_000) {
+        if (lastStop > 0 && System.currentTimeMillis() - lastStop > 10 * 60_000) {
             widgets.clearViews()
             refreshPages()
         }
@@ -542,7 +543,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val mid = dockCount / 2
         for (i in 0 until dockCount) {
             if (i == mid) {
-                val o: View = if (Prefs.sp(this).getString("orb_style", "core") == "simple") {
+                val o: View = orb ?: if (Prefs.sp(this).getString("orb_style", "core") == "simple") {
                     OrbView(this).apply {
                         setOnClickListener { orbAction(primary = true) }
                         setOnLongClickListener { orbAction(primary = false); true }
@@ -551,6 +552,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     JarvisOrbView(this, onTap = { orbAction(primary = true) }, onLongPress = { orbAction(primary = false) })
                 }
                 orb = o
+                (o.parent as? ViewGroup)?.removeView(o)
                 // A little taller than the dock so the globe sits larger than the app icons.
                 dock.addView(o, LinearLayout.LayoutParams(0, dockH + dp(18), 1.6f).apply { gravity = Gravity.CENTER_VERTICAL })
             }
@@ -801,7 +803,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         d.float.y = y - d.offY
 
         if (d.src == DragSrc.DRAWER && !d.homeMode) {
-            if (y < panel.gridTop()) {
+            if (y < max(dropZone.bottom, topInset + dp(52)) + dp(4)) {
                 // Dragged above the app grid: switch to placing it on the home screen.
                 d.homeMode = true
                 panel.clearHover()
@@ -1803,7 +1805,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     override fun openMediaPlayer(provider: () -> MediaController?) {
         closeMediaSheet()
-        val s = MediaSheet(this, provider, wallpaperBmp) { closeMediaSheet() }
+        val s = MediaSheet(this, provider, frostedBmp) { closeMediaSheet() }
         s.applyInsets(topInset, navBottom)
         root.addView(s, FrameLayout.LayoutParams(MATCH, MATCH))
         mediaSheet = s
@@ -1973,6 +1975,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val f = if (Prefs.bool(this, "bing_enabled", true)) BingWallpaper.fileFor(this, profile) else null
         if (f == null) {
             wallpaperBmp = null
+            frostedBmp = null
             bg.setBitmap(null)
             panel.setWallpaper(null)
             return
@@ -1980,11 +1983,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val target = resources.displayMetrics.heightPixels
         thread {
             val bmp = decodeSampled(f, target)
+            val soft = frosted(bmp)
             runOnUiThread {
                 if (!isDestroyed) {
                     wallpaperBmp = bmp
+                    frostedBmp = soft
                     bg.setBitmap(bmp)
-                    panel.setWallpaper(bmp)
+                    panel.setWallpaper(soft)
                 }
             }
         }

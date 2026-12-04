@@ -149,7 +149,7 @@ class BackgroundView(ctx: Context, private val dim: Int = 0x26000000) : View(ctx
     private var bmp: Bitmap? = null
     private var scroll = 0.5f
     private val m = Matrix()
-    private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
 
     init { visibility = INVISIBLE }
 

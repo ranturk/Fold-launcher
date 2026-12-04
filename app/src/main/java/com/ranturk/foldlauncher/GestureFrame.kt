@@ -32,9 +32,26 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
     var lastY = 0f
         private set
 
+    private var stolen = false
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         lastX = ev.x
         lastY = ev.y
+        val cb = callback
+        if (cb != null && cb.isItemDragging()) {
+            if (!stolen) {
+                // Cancel whatever was handling the touch (an icon, the page scroller), then own the gesture.
+                val cancel = MotionEvent.obtain(ev)
+                cancel.action = MotionEvent.ACTION_CANCEL
+                super.dispatchTouchEvent(cancel)
+                cancel.recycle()
+                stolen = true
+            }
+            cb.onItemDrag(ev.actionMasked, ev.x, ev.y)
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) stolen = false
+            return true
+        }
+        stolen = false
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 tapX = ev.x; tapY = ev.y; tapTime = ev.eventTime; tapMoved = false
