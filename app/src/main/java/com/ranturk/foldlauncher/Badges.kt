@@ -42,6 +42,23 @@ object Badges {
 }
 
 /** Recent email notifications (from any mail app), for the Inbox widget. */
+/** The latest notification each app is showing, for live app bubbles (e.g. a VPN's "Connected to Seattle"). */
+object LiveStore {
+    class Live(
+        val title: String, val text: String, val color: Int,
+        val content: android.app.PendingIntent?, val actions: List<Pair<String, android.app.PendingIntent>>,
+    )
+    @Volatile var live: Map<String, Live> = emptyMap()
+        private set
+    private val listeners = mutableListOf<() -> Unit>()
+    fun add(l: () -> Unit) { listeners.add(l) }
+    fun remove(l: () -> Unit) { listeners.remove(l) }
+    fun update(m: Map<String, Live>) {
+        live = m
+        listeners.toList().forEach { it() }
+    }
+}
+
 object MailStore {
     class Mail(val pkg: String, val sender: String, val subject: String, val time: Long, val intent: android.app.PendingIntent?)
 
@@ -121,5 +138,25 @@ class BadgeService : NotificationListenerService() {
             map[sbn.packageName] = (map[sbn.packageName] ?: 0) + 1
         }
         main.post { Badges.update(map) }
+        // Live bubbles: prefer an app's ongoing notification (status), else its newest one.
+        val live = HashMap<String, LiveStore.Live>()
+        val best = HashMap<String, StatusBarNotification>()
+        for (sbn in list) {
+            if ((sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) continue
+            val cur = best[sbn.packageName]
+            if (cur == null || (sbn.isOngoing && !cur.isOngoing) || (sbn.isOngoing == cur.isOngoing && sbn.postTime > cur.postTime)) {
+                best[sbn.packageName] = sbn
+            }
+        }
+        for ((pkg, sbn) in best) {
+            val n = sbn.notification
+            val ex = n.extras
+            val title = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+            val text = (ex.getCharSequence(Notification.EXTRA_TEXT) ?: ex.getCharSequence(Notification.EXTRA_SUB_TEXT))?.toString() ?: ""
+            if (title.isBlank() && text.isBlank()) continue
+            val acts = n.actions?.mapNotNull { a -> a.actionIntent?.let { (a.title?.toString() ?: "") to it } }?.filter { it.first.isNotBlank() } ?: emptyList()
+            live[pkg] = LiveStore.Live(title, text, n.color, n.contentIntent, acts)
+        }
+        main.post { LiveStore.update(live) }
     }
 }

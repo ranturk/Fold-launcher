@@ -496,6 +496,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         cl.listener = object : CellLayout.Listener {
             override fun onEmptyLongPress(cx: Int, cy: Int) = homeMenu(index, cx, cy)
             override fun onDoubleTap() = lockScreen()
+            override fun onChildLongPress(child: View) = itemLongPress(child, index)
         }
         val page = home.pages.getOrNull(index) ?: return cl
         for (item in page) {
@@ -570,6 +571,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             Item.MEDIA -> NowPlayingCard(this, onShowChanged = {}, onOpen = { p -> openMediaPlayer(p) }, persistent = true).apply {
                 setOnLongClickListener { holdThenEdit(it, item, index); true }
             }
+            Item.LIVE -> {
+                val key = item.key ?: return null
+                if (!repo.apps.containsKey(key)) return null
+                LiveBubble(this, repo, key, item.style == "status").apply {
+                    setOnLongClickListener { holdThenEdit(it, item, index); true }
+                }
+            }
             Item.LABEL -> TextView(this).apply {
                 text = item.title ?: "Section"
                 setTextColor(0xFF262B45.toInt())
@@ -636,6 +644,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         cl.listener = object : CellLayout.Listener {
             override fun onEmptyLongPress(cx: Int, cy: Int) = feedMenu(right, cx, cy)
             override fun onDoubleTap() = lockScreen()
+            override fun onChildLongPress(child: View) = itemLongPress(child, pos)
         }
         for (item in feed) {
             val v = viewForItem(item, Source.HOME, pos) ?: continue
@@ -725,10 +734,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             opt("Add Fold widget…") { foldWidgetMenu(if (right) pagerCount() - 1 else 0, cx, cy) },
             opt("Add media player") { place(Item(Item.MEDIA), min(fc, FEED_SCALE * 4), FEED_SCALE * 2) },
             opt("Add section label") { labelDialog("") { t -> place(Item(Item.LABEL, title = t), min(fc, FEED_SCALE * 2), 1) } },
+            opt("Add live app bubble…") { pickApp { k -> place(Item(Item.LIVE, key = k), min(fc, FEED_SCALE * 3), FEED_SCALE) } },
         )
         if (!hasJarvis()) opts += opt("Add Jarvis") { place(Item(Item.JARVIS), FEED_SCALE * 2, FEED_SCALE * 2) }
         opts += opt("Launcher settings") { startActivity(Intent(this, SettingsActivity::class.java)) }
-        showPopup(touchRect(), null, opts)
+        showPopup(touchRect(), null, compactMenu(opts))
     }
 
     /** The launcher's own glass widgets. Sizes are in home-screen cells (widget pages use finer cells). */
@@ -1280,7 +1290,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             }
             dockSlotHover(d, x)
             // Without the orb: hold over the dock (not on a drop spot) to open the tray.
-            if (orb == null && d.target == null && d.item?.type != Item.WIDGET) scheduleTrayOpen() else cancelTrayOpen()
+            if (orb == null && d.target == null && d.item?.type != Item.WIDGET && d.src != DragSrc.DOCK) scheduleTrayOpen() else cancelTrayOpen()
             return
         }
         cancelTrayOpen()
@@ -1714,6 +1724,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                         if (styleBtn.contains(e.x, e.y)) {
                             when {
                                 sel.type in Item.CARDS -> styleMenu(sel)
+                                sel.type == Item.LIVE -> menu("Bubble colour", listOf(
+                                    opt("App colour") { sel.style = null; saveAndRefresh() },
+                                    opt("Changes with status (e.g. VPN location)") { sel.style = "status"; saveAndRefresh() },
+                                ))
                                 sel.type == Item.LABEL -> labelDialog(sel.title ?: "") { t -> sel.title = t; saveAndRefresh() }
                                 sel.type == Item.APP -> {
                                     val on = !Prefs.bool(this@LauncherActivity, "bubble_apps", true)
@@ -1900,8 +1914,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 text = label
                 textSize = 15f
                 setTextColor(Color.WHITE)
-                setPadding(dp(20), dp(12), dp(28), dp(12))
-                minWidth = dp(200)
+                setPadding(dp(22), dp(11), dp(28), dp(11))
+                minWidth = dp(180)
                 isClickable = true
                 setOnClickListener {
                     pw?.dismiss()
@@ -2040,6 +2054,14 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             val spot = if (fits(p, cx, cy, w, h, null)) Pair(cx, cy) else findSpot(page, w, h)
             if (spot != null) { p.add(Item(Item.MEDIA, x = spot.first, y = spot.second, w = w, h = h)); saveAndRefresh() }
         }
+        opts += opt("Add live app bubble…") {
+            pickApp { k ->
+                val p = home.pages.getOrNull(page) ?: return@pickApp
+                val w = min(hc, 3 * FEED_SCALE)
+                val spot = if (fits(p, cx, cy, w, FEED_SCALE, null)) Pair(cx, cy) else findSpot(page, w, FEED_SCALE)
+                if (spot != null) { p.add(Item(Item.LIVE, key = k, x = spot.first, y = spot.second, w = w, h = FEED_SCALE)); saveAndRefresh() }
+            }
+        }
         opts += opt("Add section label") {
             labelDialog("") { t ->
                 val p = home.pages.getOrNull(page) ?: return@labelDialog
@@ -2052,7 +2074,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         opts += opt("Hidden apps") { hiddenAppsDialog() }
         opts += opt("Wallpaper…") { wallpaperMenu() }
         opts += opt("Launcher settings") { startActivity(Intent(this, SettingsActivity::class.java)) }
-        showPopup(touchRect(), null, opts)
+        showPopup(touchRect(), null, compactMenu(opts))
     }
 
     private fun wallpaperMenu() {
@@ -2365,10 +2387,36 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         root.removeView(s)
     }
 
+    /** Page-level long-press: anything other than apps and folders goes to hold-to-move / edit mode. */
+    private fun itemLongPress(child: View, index: Int): Boolean {
+        if (drag != null || resizeFrame != null) return false
+        val item = itemViews.entries.firstOrNull { it.value === child }?.key ?: return false
+        if (item.type == Item.APP || item.type == Item.FOLDER) return false
+        holdThenEdit(child, item, index)
+        return true
+    }
+
     /** Long-press on a widget or card: hold and drag to move it, or let go to edit the whole page. */
     private fun holdThenEdit(v: View, item: Item, index: Int) {
+        if (drag != null || resizeFrame != null) return
         startDrag(v, DragSrc.HOME, item, null, index)
         if (drag?.moved == false) pendingPopup = { showResize(item) } else if (drag == null) showResize(item)
+    }
+
+    /** Short long-press menu: the main actions up top, everything you can add tucked into "Add…". */
+    private fun compactMenu(opts: List<Pair<String, () -> Unit>>): List<Pair<String, () -> Unit>> {
+        val adds = opts.filter { it.first.startsWith("Add ") && it.first != "Add widget" }
+            .map { (l, a) -> l.removePrefix("Add ").replaceFirstChar { it.uppercase() } to a }
+        val settings = opts.filter { it.first == "Launcher settings" || it.first == "Hidden apps" }
+        val out = mutableListOf<Pair<String, () -> Unit>>()
+        opts.firstOrNull { it.first == "Edit layout" }?.let { out += it }
+        opts.firstOrNull { it.first == "Add widget" }?.let { out += it }
+        if (adds.isNotEmpty()) out += opt("Add…") { menu("Add", adds) }
+        opts.firstOrNull { it.first == "Wallpaper…" }?.let { out += it }
+        out += opts.filter { it.first.startsWith("Remove") }
+        if (settings.size == 1) out += opt("Settings") { settings[0].second() }
+        else if (settings.isNotEmpty()) out += opt("Settings…") { menu("Settings", settings) }
+        return out
     }
 
     private fun labelDialog(current: String, onSave: (String) -> Unit) {

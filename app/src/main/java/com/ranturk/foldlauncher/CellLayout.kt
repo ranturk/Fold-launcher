@@ -20,6 +20,8 @@ class CellLayout(ctx: Context, var cols: Int, var rows: Int) : ViewGroup(ctx) {
         fun onEmptyTap(cx: Int, cy: Int) {}
         fun onEmptyLongPress(cx: Int, cy: Int) {}
         fun onDoubleTap() {}
+        /** Held still on an item. Return true if handled. */
+        fun onChildLongPress(child: View): Boolean = false
     }
 
     var listener: Listener? = null
@@ -130,6 +132,36 @@ class CellLayout(ctx: Context, var cols: Int, var rows: Int) : ViewGroup(ctx) {
             val y = lp.cy * ch
             c.layout(x, y, x + c.measuredWidth, y + c.measuredHeight)
         }
+    }
+
+    private var lpChild: View? = null
+    private var lpX = 0f
+    private var lpY = 0f
+    private val lpSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+    private val lpRun = Runnable {
+        val c = lpChild ?: return@Runnable
+        lpChild = null
+        if (listener?.onChildLongPress(c) == true) performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                lpX = ev.x; lpY = ev.y
+                lpChild = (childCount - 1 downTo 0).map { getChildAt(it) }.firstOrNull { c ->
+                    c.visibility == View.VISIBLE && ev.x >= c.left && ev.x < c.right && ev.y >= c.top && ev.y < c.bottom
+                }
+                removeCallbacks(lpRun)
+                if (lpChild != null) postDelayed(lpRun, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+            }
+            MotionEvent.ACTION_MOVE -> if (kotlin.math.abs(ev.x - lpX) > lpSlop || kotlin.math.abs(ev.y - lpY) > lpSlop) {
+                removeCallbacks(lpRun); lpChild = null
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                removeCallbacks(lpRun); lpChild = null
+            }
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
