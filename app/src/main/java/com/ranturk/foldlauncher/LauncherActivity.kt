@@ -587,6 +587,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 tile.setOnLongClickListener { holdThenEdit(it, item, index); true }
                 tile
             }
+            Item.ALARM -> AlarmButton(this).apply {
+                setOnLongClickListener { holdThenEdit(it, item, index); true }
+            }
             Item.FLASH -> FlashlightButton(this).apply {
                 setOnLongClickListener { holdThenEdit(it, item, index); true }
             }
@@ -803,6 +806,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             opt("VPN button (ExpressVPN)") { place(Item(Item.VPN), 1, 2) },
             opt("VPN card (wide)") { place(Item(Item.VPN), wide, 1) },
             opt("Flashlight button") { place(Item(Item.FLASH), 1, 2) },
+            opt("Alarm button") { place(Item(Item.ALARM), 1, 2) },
             opt("Email card (Outlook)") { place(Item(Item.MAIL, key = "com.microsoft.office.outlook"), 2, 2) },
         ))
     }

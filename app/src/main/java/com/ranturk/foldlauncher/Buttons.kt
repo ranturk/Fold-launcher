@@ -235,3 +235,78 @@ class MailCard(ctx: Context, private val repo: AppRepository, private val pkg: S
         super.onDetachedFromWindow()
     }
 }
+
+/** Round alarm shortcut: shows the next alarm time; tap opens the Clock app's alarm list. */
+class AlarmButton(ctx: Context) : View(ctx) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val icon = ctx.getDrawable(R.drawable.ic_alarm)?.mutate()
+    private val receiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: android.content.Intent?) = invalidate()
+    }
+    private val tick = object : Runnable {
+        override fun run() { invalidate(); postDelayed(this, 60_000) }
+    }
+
+    override fun onDraw(c: Canvas) {
+        val next = context.getSystemService(android.app.AlarmManager::class.java)?.nextAlarmClock
+        val on = next != null
+        val i = dp(3).toFloat()
+        val r = min(width, height) / 2f - i
+        p.color = if (on) 0xFF5B4BD6.toInt() else 0xFF2A2D33.toInt()
+        c.drawRoundRect(i, i, width - i, height - i, r, r, p)
+        val m = min(width, height)
+        val tall = height > width * 1.3f
+        val s = (m * if (tall) 0.38f else 0.32f).toInt()
+        val cx = width / 2
+        val iconCy = if (on) (if (tall) height * 0.38f else height * 0.36f).toInt() else height / 2
+        icon?.setTint(if (on) Color.WHITE else 0xFFB8BEC8.toInt())
+        icon?.setBounds(cx - s / 2, iconCy - s / 2, cx + s / 2, iconCy + s / 2)
+        icon?.draw(c)
+        if (next != null) {
+            val h24 = android.text.format.DateFormat.is24HourFormat(context)
+            val t = android.text.format.DateFormat.format(if (h24) "H:mm" else "h:mm", next.triggerTime).toString()
+            p.color = Color.WHITE
+            p.textAlign = Paint.Align.CENTER
+            p.typeface = android.graphics.Typeface.DEFAULT_BOLD
+            p.textSize = m * 0.2f
+            while (p.measureText(t) > width * 0.8f) p.textSize *= 0.92f
+            val y = iconCy + s / 2f + p.textSize * 1.15f
+            c.drawText(t, cx.toFloat(), y, p)
+            if (!h24) {
+                p.typeface = android.graphics.Typeface.DEFAULT
+                p.textSize *= 0.55f
+                p.color = 0xCCFFFFFF.toInt()
+                c.drawText(android.text.format.DateFormat.format("a", next.triggerTime).toString(), cx.toFloat(), y + p.textSize * 1.3f, p)
+            }
+        }
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
+            MotionEvent.ACTION_CANCEL -> animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+            MotionEvent.ACTION_UP -> {
+                animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+                if (e.eventTime - e.downTime < 400) {
+                    try {
+                        context.startActivity(android.content.Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        context.registerReceiver(receiver, android.content.IntentFilter(android.app.AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED))
+        post(tick)
+    }
+
+    override fun onDetachedFromWindow() {
+        try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
+        removeCallbacks(tick)
+        super.onDetachedFromWindow()
+    }
+}

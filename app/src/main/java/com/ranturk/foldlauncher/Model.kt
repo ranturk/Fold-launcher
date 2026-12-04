@@ -42,6 +42,7 @@ class Item(
         const val LIVE = "live"
         const val VPN = "vpn"
         const val FLASH = "flash"
+        const val ALARM = "alarm"
         const val MAIL = "mail"
         val CARDS = setOf(WIDGET, MEDIA, INBOX, CALENDAR, WEATHER, HA)
 
