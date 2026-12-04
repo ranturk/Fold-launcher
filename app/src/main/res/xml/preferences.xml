@@ -29,6 +29,11 @@
             app:key="orb_action"
             app:title="Tapping the orb opens"
             app:useSimpleSummaryProvider="true" />
+        <SwitchPreferenceCompat
+            app:defaultValue="false"
+            app:key="orb_in_dock"
+            app:summary="Off: add Jarvis to any page instead (long-press empty space › Add Jarvis)"
+            app:title="Jarvis orb in the dock" />
         <ListPreference
             app:defaultValue="core"
             app:entries="@array/orb_styles"
@@ -128,7 +133,7 @@
 
     <PreferenceCategory app:title="Dock">
         <ListPreference app:defaultValue="6" app:entries="@array/dock_counts" app:entryValues="@array/dock_counts"
-            app:key="dock_count" app:title="Apps in the dock (plus Jarvis)" app:useSimpleSummaryProvider="true" />
+            app:key="dock_count" app:title="Apps in the dock" app:useSimpleSummaryProvider="true" />
     </PreferenceCategory>
 
     <PreferenceCategory app:title="Wallpaper">

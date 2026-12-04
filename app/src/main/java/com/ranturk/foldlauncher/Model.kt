@@ -30,6 +30,8 @@ class Item(
         const val APP = "app"
         const val FOLDER = "folder"
         const val WIDGET = "widget"
+        const val JARVIS = "jarvis"
+        const val MEDIA = "media"
 
         fun app(key: String) = Item(APP, key = key)
 

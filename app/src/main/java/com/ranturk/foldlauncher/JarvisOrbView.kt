@@ -11,7 +11,7 @@ import android.webkit.WebViewClient
 
 /** The Jarvis "code globe" from Home Assistant, drawn by the same code in a transparent WebView. */
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
-class JarvisOrbView(ctx: Context, private val onTap: () -> Unit, private val onLongPress: () -> Unit) : WebView(ctx) {
+class JarvisOrbView(ctx: Context, var onTap: () -> Unit, var onLongPress: () -> Unit) : WebView(ctx) {
     private var lastLong = 0L
 
     init {

@@ -25,6 +25,7 @@ class NowPlayingCard(
     ctx: Context,
     private val onShowChanged: (Boolean) -> Unit,
     private val onOpen: (() -> MediaController?) -> Unit,
+    private val persistent: Boolean = false,
 ) : LinearLayout(ctx) {
     private val main = Handler(Looper.getMainLooper())
     private val sessions = ctx.getSystemService(MediaSessionManager::class.java)
@@ -60,7 +61,7 @@ class NowPlayingCard(
         setPadding(dp(8), dp(8), dp(8), dp(8))
         isClickable = true
         setOnClickListener { onOpen { controller } }
-        visibility = GONE
+        visibility = if (persistent) VISIBLE else GONE
 
         art.scaleType = ImageView.ScaleType.CENTER_CROP
         art.background = rounded(0x33FFFFFF, dp(14).toFloat())
@@ -87,7 +88,7 @@ class NowPlayingCard(
         play.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
         play.setPadding(dp(9), dp(9), dp(9), dp(9))
         play.setOnClickListener {
-            val c = controller ?: return@setOnClickListener
+            val c = controller ?: run { onOpen { null }; return@setOnClickListener }
             if (c.playbackState?.state == PlaybackState.STATE_PLAYING) c.transportControls.pause() else c.transportControls.play()
         }
         addView(play, LayoutParams(dp(40), dp(40)).apply { marginStart = dp(4); marginEnd = dp(4) })
@@ -105,6 +106,15 @@ class NowPlayingCard(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         connect()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        // Bigger tile, bigger album art.
+        val size = (h - paddingTop - paddingBottom).coerceIn(dp(40), minOf(dp(140), w / 3))
+        if (art.layoutParams.width != size) post {
+            art.layoutParams = art.layoutParams.apply { width = size; height = size }
+        }
     }
 
     override fun onDetachedFromWindow() {
@@ -149,6 +159,12 @@ class NowPlayingCard(
         val c = controller
         val md = c?.metadata
         val show = c != null && md != null && alive(c)
+        if (persistent && !show) {
+            title.text = "Nothing playing"
+            subtitle.text = "Tap to open your music"
+            art.setImageDrawable(null)
+            play.setImageResource(R.drawable.ic_play)
+        }
         if (show) {
             title.text = md!!.getString(MediaMetadata.METADATA_KEY_TITLE) ?: ""
             subtitle.text = md.getString(MediaMetadata.METADATA_KEY_ARTIST)
@@ -161,6 +177,7 @@ class NowPlayingCard(
             val playing = c!!.playbackState?.state == PlaybackState.STATE_PLAYING
             play.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
         }
+        if (persistent) return
         if (show != shown) {
             shown = show
             visibility = if (show) VISIBLE else GONE

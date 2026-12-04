@@ -71,7 +71,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private sealed class DropTarget {
         object Remove : DropTarget()
-        class Cell(val page: Int, val cx: Int, val cy: Int) : DropTarget()
+        class Cell(val page: Int, val cx: Int, val cy: Int, val w: Int = 1, val h: Int = 1) : DropTarget()
         class Merge(val target: Item) : DropTarget()
         class Dock(val slot: Int) : DropTarget()
         class Drawer(val index: Int, val merge: Boolean) : DropTarget()
@@ -284,7 +284,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 repo.clearIcons()
                 needsRecreate = true
             }
-            key == "dock_count" || key == "hide_status_bar" || key == "orb_style" || key == "orb_size" || key == "orb_label" || key == "now_playing_card" || key.startsWith("grid_") ||
+            key == "dock_count" || key == "hide_status_bar" || key == "orb_style" || key == "orb_size" || key == "orb_in_dock" || key == "orb_label" || key == "now_playing_card" || key.startsWith("grid_") ||
                 key.startsWith("drawer_cols") || key.startsWith("drawer_rows") -> needsRecreate = true
         }
     }
@@ -442,12 +442,25 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     }
 
     /** A grid of items: a home page, or one of the scrolling widget pages. */
-    private class Grid(val items: MutableList<Item>, val maxRows: Int, val pos: Int)
+    private class Grid(val items: MutableList<Item>, val maxRows: Int, val pos: Int, val cols: Int, val scale: Int)
+
+    private fun feedCols() = cols * FEED_SCALE
 
     private fun gridAt(pos: Int): Grid? = when {
-        pos == 0 -> Grid(home.feed, FEED_ROWS, 0)
-        pos > home.pages.size -> Grid(home.feed2, FEED_ROWS, pos)
-        else -> home.pages.getOrNull(pos - 1)?.let { Grid(it, rows, pos) }
+        pos == 0 -> Grid(home.feed, FEED_ROWS, 0, feedCols(), FEED_SCALE)
+        pos > home.pages.size -> Grid(home.feed2, FEED_ROWS, pos, feedCols(), FEED_SCALE)
+        else -> home.pages.getOrNull(pos - 1)?.let { Grid(it, rows, pos, cols, 1) }
+    }
+
+    /** Size of the dragged thing in the target grid's cells (widget pages use finer cells). */
+    private fun dims(d: Drag, g: Grid): Pair<Int, Int> {
+        val it = d.item
+        val src = it?.let { i -> gridOf(i)?.scale } ?: 1
+        val w = if (it == null || d.src == DragSrc.DOCK) 1 else it.w
+        val h = if (it == null || d.src == DragSrc.DOCK) 1 else it.h
+        val nw = max(1, ceil(w * g.scale / src.toFloat()).toInt()).coerceAtMost(g.cols)
+        val nh = max(1, ceil(h * g.scale / src.toFloat()).toInt())
+        return Pair(nw, nh)
     }
 
     private fun allGrids(): List<Grid> = (0 until pagerCount()).mapNotNull { gridAt(it) }
@@ -495,10 +508,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             Item.APP -> {
                 val key = item.key ?: return null
                 if (!repo.apps.containsKey(key)) return null
-                IconView(this, labels || item.w >= 2, iconSize).apply {
+                val pill = source == Source.HOME && item.w >= 2 * item.h
+                IconView(this, labels || pill, iconSize).apply {
                     val icon = repo.icon(key)
                     bind(icon, repo.label(key))
-                    if (source == Source.HOME && item.w >= 2) makePill(iconColor(repo.icon(key)))
+                    if (pill) makePill(iconColor(repo.icon(key)))
                     Badges.bind(this, listOf(key))
                     setOnClickListener { repo.launch(key, it) }
                     setOnLongClickListener {
@@ -528,6 +542,30 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 }
                 w
             }
+            Item.JARVIS -> {
+                val box = jarvisItemView()
+                val orbView = box.getChildAt(0) as? JarvisOrbView
+                val start: (View) -> Unit = { view ->
+                    startDrag(view, DragSrc.HOME, item, null, index)
+                    showPopup(viewRect(view), "Jarvis", listOf(
+                        opt("Resize") { showResize(item) },
+                        opt("Remove") { removeEverywhere(item); saveAndRefresh() },
+                    ))
+                }
+                orbView?.onLongPress = { start(box) }
+                box.setOnLongClickListener { start(it); true }
+                box
+            }
+            Item.MEDIA -> NowPlayingCard(this, onShowChanged = {}, onOpen = { p -> openMediaPlayer(p) }, persistent = true).apply {
+                setOnLongClickListener {
+                    startDrag(it, DragSrc.HOME, item, null, index)
+                    showPopup(viewRect(it), "Media player", listOf(
+                        opt("Resize") { showResize(item) },
+                        opt("Remove") { removeEverywhere(item); saveAndRefresh() },
+                    ))
+                    true
+                }
+            }
             else -> return null
         }
         v.alpha = if (drag?.item === item) 0.25f else 1f
@@ -535,6 +573,19 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     }
 
     private var orbBox: FrameLayout? = null
+    private var jarvisItem: FrameLayout? = null
+
+    /** Jarvis as a home-screen item: the globe with its lettering. One shared view, moved between pages. */
+    private fun jarvisItemView(): FrameLayout {
+        val box = jarvisItem ?: FrameLayout(this).apply {
+            clipChildren = false
+            val orb = JarvisOrbView(context, onTap = { orbAction(primary = true) }, onLongPress = {})
+            addView(orb, FrameLayout.LayoutParams(MATCH, MATCH).apply { topMargin = dp(18) })
+            addView(jarvisLabel(), FrameLayout.LayoutParams(WRAP, dp(16), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        }.also { jarvisItem = it }
+        (box.parent as? ViewGroup)?.removeView(box)
+        return box
+    }
 
     /** "J.A.R.V.I.S" in thin, glowing HUD lettering above the orb. */
     private fun jarvisLabel() = TextView(this).apply {
@@ -561,22 +612,25 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(0, dp(4), 0, dp(24))
-        val shownRows = max(8, (feed.maxOfOrNull { it.y + it.h } ?: 0) + 3)
-        val cl = CellLayout(this, cols, shownRows)
+        val shownRows = max(8 * FEED_SCALE, (feed.maxOfOrNull { it.y + it.h } ?: 0) + 3 * FEED_SCALE)
+        val cl = CellLayout(this, feedCols(), shownRows)
         cl.listener = object : CellLayout.Listener {
             override fun onEmptyLongPress(cx: Int, cy: Int) = feedMenu(right, cx, cy)
             override fun onDoubleTap() = lockScreen()
         }
         for (item in feed) {
             val v = viewForItem(item, Source.HOME, pos) ?: continue
-            if (item.type == Item.WIDGET) {
+            if (item.type == Item.WIDGET || item.type == Item.MEDIA) {
+                // Floating rounded card with a small gap, so cards can sit close together.
+                val slot = FrameLayout(this).apply { setPadding(dp(3), dp(3), dp(3), dp(3)); clipToPadding = false }
                 val card = FrameLayout(this)
-                card.background = rounded(0x26000000, dp(22).toFloat())
+                card.background = rounded(0x2E0E1116, dp(24).toFloat())
                 card.clipToOutline = true
-                card.setPadding(dp(4), dp(4), dp(4), dp(4))
+                card.elevation = dp(4).toFloat()
                 card.addView(v, FrameLayout.LayoutParams(MATCH, MATCH))
-                card.setOnLongClickListener { v.performLongClick() }
-                cl.addCell(card, item.x, item.y, item.w, item.h)
+                slot.addView(card, FrameLayout.LayoutParams(MATCH, MATCH))
+                slot.setOnLongClickListener { v.performLongClick() }
+                cl.addCell(slot, item.x, item.y, item.w, item.h)
             } else {
                 cl.addCell(v, item.x, item.y, item.w, item.h)
             }
@@ -597,27 +651,33 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun feedMenu(right: Boolean, cx: Int, cy: Int) {
         val feed = if (right) home.feed2 else home.feed
-        showPopup(touchRect(), null, listOf(
+        val fc = feedCols()
+        fun place(item: Item, w: Int, h: Int) {
+            val spot = if (fits(feed, cx, cy, w, h, null, FEED_ROWS, fc)) Pair(cx, cy) else findSpotIn(feed, w, h, FEED_ROWS, fc)
+            if (spot != null) {
+                item.x = spot.first; item.y = spot.second; item.w = w; item.h = h
+                feed.add(item)
+                saveAndRefresh()
+            }
+        }
+        val opts = mutableListOf(
             opt("Add widget") { pickWidget(WidgetController.Target(feed = true, cx = cx, cy = cy, right = right)) },
-            opt("Add app…") {
-                pickApp { k ->
-                    val spot = if (fits(feed, cx, cy, 1, 1, null, FEED_ROWS)) Pair(cx, cy) else findSpotIn(feed, 1, 1, FEED_ROWS)
-                    if (spot != null) {
-                        feed.add(Item.app(k).also { it.x = spot.first; it.y = spot.second })
-                        saveAndRefresh()
-                    }
-                }
-            },
-            opt("Launcher settings") { startActivity(Intent(this, SettingsActivity::class.java)) },
-        ))
+            opt("Add app…") { pickApp { k -> place(Item.app(k), FEED_SCALE, FEED_SCALE) } },
+            opt("Add media player") { place(Item(Item.MEDIA), min(fc, FEED_SCALE * 4), FEED_SCALE * 2) },
+        )
+        if (!hasJarvis()) opts += opt("Add Jarvis") { place(Item(Item.JARVIS), FEED_SCALE * 2, FEED_SCALE * 2) }
+        opts += opt("Launcher settings") { startActivity(Intent(this, SettingsActivity::class.java)) }
+        showPopup(touchRect(), null, opts)
     }
+
+    private fun hasJarvis() = allGrids().any { g -> g.items.any { it.type == Item.JARVIS } }
 
     private fun buildDock() {
         dock.removeAllViews()
         dockSlots.clear()
         val mid = dockCount / 2
         for (i in 0 until dockCount) {
-            if (i == mid) {
+            if (i == mid && Prefs.bool(this, "orb_in_dock", false)) {
                 val o: View = orb ?: if (Prefs.sp(this).getString("orb_style", "core") == "simple") {
                     OrbView(this).apply {
                         setOnClickListener { orbAction(primary = true) }
@@ -686,13 +746,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun pageOf(item: Item) = home.pages.indexOfFirst { p -> p.any { it === item } }
 
-    private fun fits(page: List<Item>, x: Int, y: Int, w: Int, h: Int, ignore: Item?, maxRows: Int = rows): Boolean {
-        if (x < 0 || y < 0 || x + w > cols || y + h > maxRows) return false
+    private fun fits(page: List<Item>, x: Int, y: Int, w: Int, h: Int, ignore: Item?, maxRows: Int = rows, maxCols: Int = cols): Boolean {
+        if (x < 0 || y < 0 || x + w > maxCols || y + h > maxRows) return false
         return page.none { it !== ignore && x < it.x + it.w && it.x < x + w && y < it.y + it.h && it.y < y + h }
     }
 
-    private fun findSpotIn(items: List<Item>, w: Int, h: Int, maxRows: Int): Pair<Int, Int>? {
-        for (y in 0..maxRows - h) for (x in 0..cols - w) if (fits(items, x, y, w, h, null, maxRows)) return Pair(x, y)
+    private fun findSpotIn(items: List<Item>, w: Int, h: Int, maxRows: Int, maxCols: Int = cols): Pair<Int, Int>? {
+        for (y in 0..maxRows - h) for (x in 0..maxCols - w) if (fits(items, x, y, w, h, null, maxRows, maxCols)) return Pair(x, y)
         return null
     }
 
@@ -793,6 +853,12 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             }
             cleanupDrawerFolders()
         }
+        val dockFlag = "dock_no_orb_$profile"
+        if (!Prefs.sp(this).getBoolean(dockFlag, false)) {
+            // The orb left the dock: open its old spot in the middle for an app.
+            if (dockCount == 7 && home.dock.size == 6) home.dock.add(3, null)
+            Prefs.sp(this).edit().putBoolean(dockFlag, true).apply()
+        }
         while (home.dock.size < dockCount) home.dock.add(null)
         while (home.dock.size > dockCount) {
             val idx = home.dock.lastIndexOf(null)
@@ -815,9 +881,16 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             }
             Prefs.sp(this).edit().putBoolean(flag, true).apply()
         }
+        val fine = "feed_fine_$profile"
+        if (!Prefs.sp(this).getBoolean(fine, false)) {
+            for (feed in listOf(home.feed, home.feed2)) for (item in feed) {
+                item.x *= FEED_SCALE; item.y *= FEED_SCALE; item.w *= FEED_SCALE; item.h *= FEED_SCALE
+            }
+            Prefs.sp(this).edit().putBoolean(fine, true).apply()
+        }
         for (feed in listOf(home.feed, home.feed2)) for (item in feed) {
-            item.w = item.w.coerceIn(1, cols)
-            item.x = item.x.coerceIn(0, cols - item.w)
+            item.w = item.w.coerceIn(1, feedCols())
+            item.x = item.x.coerceIn(0, feedCols() - item.w)
         }
         for (page in home.pages) for (item in page) {
             item.w = item.w.coerceIn(1, cols)
@@ -873,13 +946,18 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val y = root.lastY
         drag = Drag(src, item, key, v, iv, x - loc[0], y - loc[1], srcIndex, x, y, folder)
         v.alpha = 0.25f
+        pendingPopup = null
+        v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
     }
 
     override fun onItemDrag(action: Int, x: Float, y: Float) {
         when (action) {
             MotionEvent.ACTION_MOVE -> dragMove(x, y)
             MotionEvent.ACTION_UP -> dragDrop()
-            MotionEvent.ACTION_CANCEL -> endDrag()
+            MotionEvent.ACTION_CANCEL -> {
+                pendingPopup = null
+                endDrag()
+            }
         }
     }
 
@@ -1052,8 +1130,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 scheduleTrayOpen()
                 return
             }
-            cancelTrayOpen()
             dockSlotHover(d, x)
+            // Without the orb: hold over the dock (not on a drop spot) to open the tray.
+            if (orb == null && d.target == null && d.item?.type != Item.WIDGET) scheduleTrayOpen() else cancelTrayOpen()
             return
         }
         cancelTrayOpen()
@@ -1083,7 +1162,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         if (x < gx || y < gy) return
         val fcx = ((x - gx) / cl.cellW).toInt()
         val fcy = ((y - gy) / cl.cellH).toInt()
-        if (fcx >= cols || fcy >= cl.rows) return
+        if (fcx >= grid.cols || fcy >= cl.rows) return
 
         if (draggedIsApp) {
             val occ = grid.items.firstOrNull {
@@ -1096,15 +1175,14 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             }
         }
 
-        val w = d.item?.w ?: 1
-        val h = d.item?.h ?: 1
+        val (w, h) = dims(d, grid)
         val cx = if (w == 1) fcx else ((d.float.x - gx) / cl.cellW + 0.5f).toInt()
         val cy = if (h == 1) fcy else ((d.float.y - gy) / cl.cellH + 0.5f).toInt()
-        val tx = cx.coerceIn(0, cols - w)
+        val tx = cx.coerceIn(0, max(0, grid.cols - w))
         val ty = cy.coerceIn(0, max(0, cl.rows - h))
-        if (fits(grid.items, tx, ty, w, h, d.item, grid.maxRows)) {
+        if (fits(grid.items, tx, ty, w, h, d.item, grid.maxRows, grid.cols)) {
             cl.setHighlight(tx, ty, w, h, CellLayout.HL_CELL)
-            d.target = DropTarget.Cell(grid.pos, tx, ty)
+            d.target = DropTarget.Cell(grid.pos, tx, ty, w, h)
         }
     }
 
@@ -1188,9 +1266,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private fun dragDrop() {
         val d = drag ?: return
         if (!d.moved) {
+            val menu = pendingPopup
+            pendingPopup = null
             endDrag()
+            menu?.invoke()
             return
         }
+        pendingPopup = null
         val t = d.target
         endDrag()
         when (t) {
@@ -1205,6 +1287,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 removeFromSource(d)
                 it.x = t.cx
                 it.y = t.cy
+                it.w = t.w
+                it.h = t.h
                 gridAt(t.page)?.items?.add(it)
                 saveAndRefresh()
             }
@@ -1449,11 +1533,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     ny = ((y - gy) / ch).roundToInt().coerceIn(0, bottom - 1)
                     nh = bottom - ny
                 }
-                3 -> nw = ((x - b.left) / cw).roundToInt().coerceIn(1, cols - item.x)
+                3 -> nw = ((x - b.left) / cw).roundToInt().coerceIn(1, g.cols - item.x)
                 4 -> nh = ((y - b.top) / ch).roundToInt().coerceIn(1, g.maxRows - item.y)
             }
             if (nx == item.x && ny == item.y && nw == item.w && nh == item.h) return
-            if (!fits(page, nx, ny, nw, nh, item, g.maxRows)) return
+            if (!fits(page, nx, ny, nw, nh, item, g.maxRows, g.cols)) return
             item.x = nx
             item.y = ny
             item.w = nw
@@ -1480,7 +1564,14 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     }
 
     /** A frosted card of options next to the item, like a long-press menu on the home screen. */
+    private var pendingPopup: (() -> Unit)? = null
+
     private fun showPopup(anchor: Rect, title: String?, options: List<Pair<String, () -> Unit>>) {
+        if (drag?.moved == false) {
+            // Still holding: show the menu only if the finger lifts without moving.
+            pendingPopup = { showPopup(anchor, title, options) }
+            return
+        }
         popup?.dismiss()
         if (options.isEmpty()) return
         val col = LinearLayout(this).apply {
@@ -1627,6 +1718,17 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         )
         if (home.pages.size > 1 && home.pages.getOrNull(page)?.isEmpty() == true) {
             opts += opt("Remove this page") { home.pages.removeAt(page); saveAndRefresh() }
+        }
+        if (!hasJarvis()) opts += opt("Add Jarvis") {
+            val p = home.pages.getOrNull(page) ?: return@opt
+            val spot = if (fits(p, cx, cy, 2, 2, null)) Pair(cx, cy) else findSpot(page, 2, 2)
+            if (spot != null) { p.add(Item(Item.JARVIS, x = spot.first, y = spot.second, w = 2, h = 2)); saveAndRefresh() }
+        }
+        opts += opt("Add media player") {
+            val p = home.pages.getOrNull(page) ?: return@opt
+            val w = min(cols, 4)
+            val spot = if (fits(p, cx, cy, w, 1, null)) Pair(cx, cy) else findSpot(page, w, 1)
+            if (spot != null) { p.add(Item(Item.MEDIA, x = spot.first, y = spot.second, w = w, h = 1)); saveAndRefresh() }
         }
         opts += opt("Hidden apps") { hiddenAppsDialog() }
         opts += opt("Wallpaper…") { wallpaperMenu() }
@@ -1998,13 +2100,14 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val info = widgets.awm.getAppWidgetInfo(id) ?: return
         if (t.feed) {
             val feed = if (t.right) home.feed2 else home.feed
-            val cw = max(1, pager.width / cols)
-            val fw = (if (info.targetCellWidth > 0) info.targetCellWidth else ceil(info.minWidth.toFloat() / cw).toInt()).coerceIn(1, cols)
-            val fh = (if (info.targetCellHeight > 0) info.targetCellHeight else ceil(info.minHeight.toFloat() / cw).toInt()).coerceIn(1, 12)
-            val spot = if (t.cx >= 0 && fits(feed, min(t.cx, cols - fw), t.cy, fw, fh, null, FEED_ROWS)) {
-                Pair(min(t.cx, cols - fw), t.cy)
+            val fc = feedCols()
+            val cw = max(1, pager.width / fc)
+            val fw = (if (info.targetCellWidth > 0) info.targetCellWidth * FEED_SCALE else ceil(info.minWidth.toFloat() / cw).toInt()).coerceIn(1, fc)
+            val fh = (if (info.targetCellHeight > 0) info.targetCellHeight * FEED_SCALE else ceil(info.minHeight.toFloat() / cw).toInt()).coerceIn(1, 12 * FEED_SCALE)
+            val spot = if (t.cx >= 0 && fits(feed, min(t.cx, fc - fw), t.cy, fw, fh, null, FEED_ROWS, fc)) {
+                Pair(min(t.cx, fc - fw), t.cy)
             } else {
-                findSpotIn(feed, fw, fh, FEED_ROWS) ?: Pair(0, 0)
+                findSpotIn(feed, fw, fh, FEED_ROWS, fc) ?: Pair(0, 0)
             }
             feed.add(Item(Item.WIDGET, widgetId = id, x = spot.first, y = spot.second, w = fw, h = fh))
             saveAndRefresh()
@@ -2321,7 +2424,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         private const val ZONE_IDLE = 0xE61A1E25.toInt()
         private const val ZONE_HOT = 0xF2E5484D.toInt()
         private const val CLAUDE_PKG = "com.anthropic.claude"
-        private const val FEED_ROWS = 80
+        private const val FEED_SCALE = 3
+        private const val FEED_ROWS = 80 * FEED_SCALE
         private const val REQ_PHOTO = 201
     }
 }
