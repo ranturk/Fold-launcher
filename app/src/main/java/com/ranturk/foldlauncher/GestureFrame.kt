@@ -18,6 +18,7 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
         fun onDrag(dy: Float)
         fun onDragEnd(vy: Float)
         fun isItemDragging(): Boolean
+        fun onDebug(msg: String) {}
         fun onItemDrag(action: Int, x: Float, y: Float)
         fun onQuickTap(x: Float, y: Float)
     }
@@ -40,7 +41,9 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
     private var lpY = 0f
     private val lpRun = Runnable {
         if (callback?.isItemDragging() == true || mode != NONE) return@Runnable
-        findLongClickable(this, lpX, lpY)?.performLongClick()
+        val v = findLongClickable(this, lpX, lpY)
+        callback?.onDebug(if (v == null) "Long-press: nothing found under finger" else "Long-press: backup fired on ${v.javaClass.simpleName}")
+        v?.performLongClick()
     }
 
     private fun findLongClickable(g: android.view.ViewGroup, x: Float, y: Float): View? {
@@ -56,7 +59,7 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
                 findLongClickable(c, x, y)?.let { return it }
             }
             if (c.isLongClickable && c.isEnabled) return c
-            return null
+            // Not this layer (e.g. a see-through overlay): keep looking underneath.
         }
         return null
     }

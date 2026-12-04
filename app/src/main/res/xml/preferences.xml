@@ -15,6 +15,11 @@
             app:defaultValue="true"
             app:key="double_tap_lock"
             app:title="Double-tap empty space to lock" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:key="touch_debug"
+            app:summary="Short messages that show what a long-press did. Turn off once long-press works."
+            app:title="Touch diagnostics" />
         <Preference
             app:key="lock_service"
             app:summary="Turn on Fold Launcher in Accessibility so double-tap can lock the screen"

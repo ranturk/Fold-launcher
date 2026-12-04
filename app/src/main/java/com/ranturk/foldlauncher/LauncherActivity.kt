@@ -1088,9 +1088,18 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     override fun isItemDragging() = drag != null
 
+    /** Temporary on-screen diagnostics for the long-press problem (Settings: "Touch diagnostics"). */
+    override fun onDebug(msg: String) {
+        if (Prefs.bool(this, "touch_debug", true)) Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
     private fun startDrag(v: View, src: DragSrc, item: Item?, key: String?, srcIndex: Int, folder: FolderRef? = null) {
+        onDebug("Long-press reached: ${item?.type ?: key?.substringBefore('/') ?: "item"}")
         drag?.let { if (it.float.parent == null) drag = null }
-        if (drag != null || resizeFrame != null) return
+        if (drag != null || resizeFrame != null) {
+            onDebug(if (drag != null) "Long-press blocked: a drag is already running" else "Long-press blocked: edit mode is open")
+            return
+        }
         val bmp = try {
             v.drawToBitmap()
         } catch (e: Throwable) {
@@ -1102,6 +1111,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x995EEBFF.toInt() })
                 b
             } catch (e2: Throwable) {
+                onDebug("Long-press: couldn't pick up ${e2.javaClass.simpleName}")
                 return
             }
         }
@@ -1890,14 +1900,14 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                         v.animate().cancel()
                         v.translationX = dx
                         v.translationY = dy
-                        v.animate().translationX(0f).translationY(0f).setDuration(200)
-                            .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
+                        v.animate().translationX(0f).translationY(0f).setDuration(420)
+                            .setInterpolator(android.view.animation.DecelerateInterpolator(1.2f)).start()
                     }
                     return true
                 }
             })
             save()
-            postInvalidateDelayed(220)
+            postInvalidateDelayed(440)
         }
 
         // Gentle wiggle on every tile while editing.
@@ -1908,8 +1918,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             val cl = currentCellLayout() ?: return
             for (i in 0 until cl.childCount) {
                 val v = cl.getChildAt(i)
-                val a = android.animation.ObjectAnimator.ofFloat(v, "rotation", -0.7f, 0.7f).apply {
-                    duration = 260L + (i % 4) * 30L
+                val a = android.animation.ObjectAnimator.ofFloat(v, "rotation", -0.5f, 0.5f).apply {
+                    duration = 520L + (i % 4) * 60L
                     repeatMode = android.animation.ValueAnimator.REVERSE
                     repeatCount = android.animation.ValueAnimator.INFINITE
                     startDelay = (i % 5) * 40L
