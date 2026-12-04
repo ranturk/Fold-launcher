@@ -137,8 +137,10 @@ class SpotifyCard(ctx: Context) : LinearLayout(ctx) {
 
     /** Prefer Spotify; otherwise whatever is playing. */
     private fun pick(list: List<MediaController>?) {
-        val chosen = list?.firstOrNull { it.packageName == SPOTIFY }
-            ?: list?.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+        // Whatever is playing right now (Spotify, YouTube, Audible...), else Spotify, else anything.
+        val chosen = list?.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+            ?: list?.firstOrNull { it.packageName == SPOTIFY }
+            ?: list?.firstOrNull()
         if (chosen?.sessionToken == controller?.sessionToken) {
             render()
             return

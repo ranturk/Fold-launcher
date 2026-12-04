@@ -587,6 +587,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 tile.setOnLongClickListener { holdThenEdit(it, item, index); true }
                 tile
             }
+            Item.VPN -> VpnTile(this, repo).apply {
+                setOnLongClickListener { holdThenEdit(it, item, index); true }
+            }
             Item.MEDIA -> NowPlayingCard(this, onShowChanged = {}, onOpen = { p -> openMediaPlayer(p) }, persistent = true).apply {
                 setOnLongClickListener { holdThenEdit(it, item, index); true }
             }
@@ -791,6 +794,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 chooseHaEntity { id, name -> place(Item(Item.HA, key = id, title = name), 2, 1) }
             },
             opt("Media player") { place(Item(Item.MEDIA), wide, 1) },
+            opt("VPN (ExpressVPN)") { place(Item(Item.VPN), wide, 1) },
         ))
     }
 
@@ -1280,11 +1284,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
         if (slot < 0) return
         val occ = home.dock.getOrNull(slot)
-        if (occ != null && occ === d.item) {
-            // Resting on its own spot: hold here and the tray opens, so it can go into the second row.
-            if (orb == null) scheduleTrayOpen()
-            return
-        }
+        if (occ != null && occ === d.item) return
         // Within the dock, dropping on another app swaps the two.
         val ok = occ == null || d.src == DragSrc.DOCK ||
             (dragType(d) == Item.APP && (occ.type == Item.APP || occ.type == Item.FOLDER))
@@ -1325,12 +1325,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 return
             }
             dockSlotHover(d, x)
-            // Without the orb: hold over the dock (not on a drop spot) to open the tray.
-            if (orb == null && d.item?.type != Item.WIDGET) {
-                val spot = (d.target as? DropTarget.Dock)?.slot ?: -1
-                if (spot != dwellSlot) { cancelTrayOpen(); dwellSlot = spot }
-                scheduleTrayOpen()
-            } else cancelTrayOpen()
+            cancelTrayOpen()
+            return
+        }
+        // Hold just above the dock (around the page dots) to open the hidden row and drop into it.
+        if (orb == null && d.item?.type != Item.WIDGET && y >= dl[1] - dp(72)) {
+            scheduleFlip(0)
+            scheduleTrayOpen()
             return
         }
         cancelTrayOpen()

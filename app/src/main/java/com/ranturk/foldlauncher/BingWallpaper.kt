@@ -81,7 +81,7 @@ class BingWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
         return try {
             val key = when (source) {
                 "wikimedia" -> fetchWikimedia(c, force)
-                "nasa" -> fetchNasa(c, force) ?: fetchBing(c, force)
+                "nasa" -> try { fetchNasa(c, force) } catch (e: Exception) { null } ?: fetchBing(c, force)
                 else -> fetchBing(c, force)
             } ?: return Result.success()
             if (Prefs.bool(c, "bing_lock", true)) {
@@ -152,8 +152,12 @@ class BingWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
     private fun fetchNasa(c: Context, force: Boolean): String? {
         val key = "nasa-${today()}"
         if (unchanged(c, key, force)) return null
-        val o = JSONObject(get("https://api.nasa.gov/planetary/apod?api_key=DEMO_KEY"))
-        if (o.optString("media_type") != "image") return null
+        // Some days NASA's picture is a video; use the newest real image from the past week.
+        val start = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            .format(java.util.Date(System.currentTimeMillis() - 8L * 24 * 3600_000))
+        val arr = org.json.JSONArray(get("https://api.nasa.gov/planetary/apod?api_key=DEMO_KEY&thumbs=true&start_date=$start"))
+        val o = (arr.length() - 1 downTo 0).map { arr.getJSONObject(it) }.firstOrNull { it.optString("media_type") == "image" }
+            ?: return null
         val urls = listOf(o.optString("hdurl"), o.optString("url")).filter { it.startsWith("http") }
         download(urls, BingWallpaper.file(c, 0))
         singleImage(c)
