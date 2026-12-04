@@ -2,6 +2,7 @@ package com.ranturk.foldlauncher
 
 import android.content.Context
 import android.view.MotionEvent
+import android.view.View
 import android.view.VelocityTracker
 import android.view.ViewConfiguration
 import android.widget.FrameLayout
@@ -34,9 +35,44 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
 
     private var stolen = false
 
+    // Backup long-press: if an icon or widget missed its own long-press, fire it from here.
+    private var lpX = 0f
+    private var lpY = 0f
+    private val lpRun = Runnable {
+        if (callback?.isItemDragging() == true || mode != NONE) return@Runnable
+        findLongClickable(this, lpX, lpY)?.performLongClick()
+    }
+
+    private fun findLongClickable(g: android.view.ViewGroup, x: Float, y: Float): View? {
+        for (i in g.childCount - 1 downTo 0) {
+            val c = g.getChildAt(i)
+            if (c.visibility != View.VISIBLE || c.alpha < 0.05f) continue
+            val r = android.graphics.Rect()
+            if (!c.getGlobalVisibleRect(r)) continue
+            val loc = IntArray(2)
+            getLocationOnScreen(loc)
+            if (!r.contains((x + loc[0]).toInt(), (y + loc[1]).toInt())) continue
+            if (c is android.view.ViewGroup && c !is android.appwidget.AppWidgetHostView) {
+                findLongClickable(c, x, y)?.let { return it }
+            }
+            if (c.isLongClickable && c.isEnabled) return c
+            return null
+        }
+        return null
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         lastX = ev.x
         lastY = ev.y
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                lpX = ev.x; lpY = ev.y
+                removeCallbacks(lpRun)
+                postDelayed(lpRun, ViewConfiguration.getLongPressTimeout() + 120L)
+            }
+            MotionEvent.ACTION_MOVE -> if (abs(ev.x - lpX) > slop || abs(ev.y - lpY) > slop) removeCallbacks(lpRun)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> removeCallbacks(lpRun)
+        }
         val cb = callback
         if (cb != null && cb.isItemDragging()) {
             if (!stolen) {

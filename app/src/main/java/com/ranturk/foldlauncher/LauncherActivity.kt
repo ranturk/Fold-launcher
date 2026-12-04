@@ -125,7 +125,15 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private val dockSlots = ArrayList<View>()
     private var drag: Drag? = null
     private var popup: PopupWindow? = null
-    private var resizeFrame: EditFrame? = null
+    private var resizeFrameRaw: EditFrame? = null
+    /** Edit mode frame; clears itself if the screen was rebuilt underneath it (e.g. after folding). */
+    private var resizeFrame: EditFrame?
+        get() {
+            val f = resizeFrameRaw
+            if (f != null && f.parent == null) resizeFrameRaw = null
+            return resizeFrameRaw
+        }
+        set(v) { resizeFrameRaw = v }
     private val handler = Handler(Looper.getMainLooper())
     private var flipDir = 0
     private val flipRunnable = Runnable { doFlip() }
@@ -328,6 +336,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     // ---------------------------------------------------------------- views
 
     private fun buildViews() {
+        resizeFrameRaw = null
+        drag = null
+        pendingPopup = null
         root = GestureFrame(this)
         root.callback = this
         bg = BackgroundView(this)
@@ -1078,6 +1089,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     override fun isItemDragging() = drag != null
 
     private fun startDrag(v: View, src: DragSrc, item: Item?, key: String?, srcIndex: Int, folder: FolderRef? = null) {
+        drag?.let { if (it.float.parent == null) drag = null }
         if (drag != null || resizeFrame != null) return
         val bmp = try {
             v.drawToBitmap()
@@ -1777,6 +1789,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     }
                     lastY = e.y
                     item?.let { startX = it.x; startY = it.y }
+                    // Remember where everything was, so pushed items glide back when you move on.
+                    origin.clear()
+                    grid()?.items?.forEach { origin[it] = intArrayOf(it.x, it.y) }
                 }
                 MotionEvent.ACTION_MOVE -> when (mode) {
                     in 1..4 -> resizeTo(e.x, e.y)
@@ -1806,28 +1821,108 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             return true
         }
 
+        private val origin = HashMap<Item, IntArray>()
+
+        /**
+         * New spots for the other items when [sel] takes (nx, ny, nw, nh): anything in the way slides down
+         * just below it, from where it started this gesture. Null if it can't fit.
+         */
+        private fun reflow(g: Grid, sel: Item, nx: Int, ny: Int, nw: Int, nh: Int): Map<Item, Int>? {
+            val placed = mutableListOf(intArrayOf(nx, ny, nw, nh))
+            val out = HashMap<Item, Int>()
+            val others = g.items.filter { it !== sel }.sortedBy { (origin[it] ?: intArrayOf(it.x, it.y))[1] }
+            for (it in others) {
+                val ox = (origin[it] ?: intArrayOf(it.x, it.y))[0]
+                var y = (origin[it] ?: intArrayOf(it.x, it.y))[1]
+                if (ox != it.x) return null
+                var moved = true
+                while (moved) {
+                    moved = false
+                    for (r in placed) {
+                        if (ox < r[0] + r[2] && r[0] < ox + it.w && y < r[1] + r[3] && r[1] < y + it.h) {
+                            y = r[1] + r[3]
+                            moved = true
+                        }
+                    }
+                }
+                if (y + it.h > g.maxRows) return null
+                placed += intArrayOf(ox, y, it.w, it.h)
+                out[it] = y
+            }
+            return out
+        }
+
         private fun commit(sel: Item, nx: Int, ny: Int, nw: Int, nh: Int) {
             val g = grid() ?: return
             if (nx == sel.x && ny == sel.y && nw == sel.w && nh == sel.h) return
-            if (!fits(g.items, nx, ny, nw, nh, sel, g.maxRows, g.cols)) return
-            sel.x = nx
-            sel.y = ny
-            sel.w = nw
-            sel.h = nh
-            editChanged = true
-            val v = itemViews[sel]
-            val lp = v?.layoutParams as? CellLayout.LP
-            val cl = v?.parent as? CellLayout
-            if (lp != null && cl != null) {
-                // Move it in place; the page is rebuilt once when you tap Done.
-                lp.cx = nx; lp.cy = ny; lp.sw = nw; lp.sh = nh
-                if (isFeed(g) && ny + nh + FEED_SCALE > cl.rows) cl.rows = ny + nh + 3 * FEED_SCALE
-                cl.requestLayout()
-                save()
-            } else {
+            if (nx < 0 || ny < 0 || nx + nw > g.cols || ny + nh > g.maxRows) return
+            val flow = reflow(g, sel, nx, ny, nw, nh) ?: return
+            val cl = (itemViews[sel]?.parent as? CellLayout)
+            if (cl == null) {
+                sel.x = nx; sel.y = ny; sel.w = nw; sel.h = nh
+                flow.forEach { (it, y) -> it.y = y }
+                editChanged = true
                 saveAndRefresh()
+                return
             }
-            postInvalidateDelayed(40)
+            // Note where every view is now, apply the new layout, then slide each view from old to new.
+            val before = HashMap<View, IntArray>()
+            for (i in 0 until cl.childCount) cl.getChildAt(i).let { before[it] = intArrayOf(it.left, it.top) }
+            sel.x = nx; sel.y = ny; sel.w = nw; sel.h = nh
+            (itemViews[sel]?.layoutParams as? CellLayout.LP)?.apply { cx = nx; cy = ny; sw = nw; sh = nh }
+            var bottom = ny + nh
+            flow.forEach { (it, y) ->
+                it.y = y
+                bottom = max(bottom, y + it.h)
+                (itemViews[it]?.layoutParams as? CellLayout.LP)?.cy = y
+            }
+            if (isFeed(g) && bottom + FEED_SCALE > cl.rows) cl.rows = bottom + 3 * FEED_SCALE
+            editChanged = true
+            cl.requestLayout()
+            cl.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    cl.viewTreeObserver.removeOnPreDrawListener(this)
+                    for ((v, o) in before) {
+                        if (v.parent !== cl) continue
+                        val dx = (o[0] - v.left).toFloat()
+                        val dy = (o[1] - v.top).toFloat()
+                        if (dx == 0f && dy == 0f) continue
+                        v.animate().cancel()
+                        v.translationX = dx
+                        v.translationY = dy
+                        v.animate().translationX(0f).translationY(0f).setDuration(200)
+                            .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
+                    }
+                    return true
+                }
+            })
+            save()
+            postInvalidateDelayed(220)
+        }
+
+        // Gentle wiggle on every tile while editing.
+        private val wiggles = mutableListOf<android.animation.ObjectAnimator>()
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            val cl = currentCellLayout() ?: return
+            for (i in 0 until cl.childCount) {
+                val v = cl.getChildAt(i)
+                val a = android.animation.ObjectAnimator.ofFloat(v, "rotation", -0.7f, 0.7f).apply {
+                    duration = 260L + (i % 4) * 30L
+                    repeatMode = android.animation.ValueAnimator.REVERSE
+                    repeatCount = android.animation.ValueAnimator.INFINITE
+                    startDelay = (i % 5) * 40L
+                    start()
+                }
+                wiggles += a
+            }
+        }
+
+        override fun onDetachedFromWindow() {
+            wiggles.forEach { a -> a.cancel(); (a.target as? View)?.rotation = 0f }
+            wiggles.clear()
+            super.onDetachedFromWindow()
         }
 
         private fun moveBy(dx: Float, dy: Float, y: Float) {
