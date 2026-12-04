@@ -497,6 +497,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         for (item in page) {
             val v = viewForItem(item, Source.HOME, index) ?: continue
             val cell = if (item.type in Item.CARDS) cardFor(item, v) else v
+            itemViews[item] = cell
             cl.addCell(cell, item.x, item.y, item.w, item.h)
         }
         return cl
@@ -594,6 +595,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     }
 
     private var orbBox: FrameLayout? = null
+    private val itemViews = java.util.WeakHashMap<Item, View>()
+    private val feedScroll = IntArray(2)
+    private var editChanged = false
     private var jarvisItem: FrameLayout? = null
 
     /** Jarvis as a home-screen item: the globe with its lettering. One shared view, moved between pages. */
@@ -641,11 +645,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
         for (item in feed) {
             val v = viewForItem(item, Source.HOME, pos) ?: continue
-            if (item.type in Item.CARDS) {
-                cl.addCell(cardFor(item, v), item.x, item.y, item.w, item.h)
-            } else {
-                cl.addCell(v, item.x, item.y, item.w, item.h)
-            }
+            val cell = if (item.type in Item.CARDS) cardFor(item, v) else v
+            itemViews[item] = cell
+            cl.addCell(cell, item.x, item.y, item.w, item.h)
         }
         col.addView(cl, LinearLayout.LayoutParams(MATCH, WRAP))
         col.addView(TextView(this).apply {
@@ -658,6 +660,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             setOnClickListener { pickWidget(WidgetController.Target(feed = true, right = right)) }
         }, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(16), dp(12), dp(16), 0) })
         scroll.addView(col, FrameLayout.LayoutParams(MATCH, WRAP))
+        val side = if (right) 1 else 0
+        scroll.setOnScrollChangeListener { _, _, y, _, _ -> feedScroll[side] = y }
+        scroll.post { scroll.scrollTo(0, feedScroll[side]) }
         return scroll
     }
 
@@ -695,7 +700,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             opt("Light glass") { item.style = "light"; saveAndRefresh() },
             opt("Solid") { item.style = "solid"; saveAndRefresh() },
             opt("Clear (widget's own look)") { item.style = "clear"; saveAndRefresh() },
-        ))
+        ) + if (item.type == Item.WIDGET && widgets.awm.getAppWidgetInfo(item.widgetId)?.configure != null) {
+            listOf(opt("Widget's own settings") { widgets.reconfigure(item.widgetId) })
+        } else {
+            emptyList()
+        })
     }
 
     private fun feedMenu(right: Boolean, cx: Int, cy: Int) {
@@ -1050,8 +1059,17 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         if (drag != null || resizeFrame != null) return
         val bmp = try {
             v.drawToBitmap()
-        } catch (e: Exception) {
-            return
+        } catch (e: Throwable) {
+            // Some widgets use images that can't be copied; drag a frosted placeholder instead.
+            try {
+                val b = android.graphics.Bitmap.createBitmap(max(1, v.width), max(1, v.height), android.graphics.Bitmap.Config.ARGB_8888)
+                val c = Canvas(b)
+                c.drawRoundRect(RectF(0f, 0f, v.width.toFloat(), v.height.toFloat()), dp(22).toFloat(), dp(22).toFloat(),
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x995EEBFF.toInt() })
+                b
+            } catch (e2: Throwable) {
+                return
+            }
         }
         val loc = IntArray(2)
         v.getLocationInWindow(loc)
@@ -1563,6 +1581,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val f = resizeFrame ?: return
         resizeFrame = null
         root.removeView(f)
+        if (editChanged) {
+            editChanged = false
+            saveAndRefresh()
+        }
     }
 
     /**
@@ -1598,6 +1620,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         private var startY = 0
         private val r = RectF()
         private val done = RectF()
+        private val styleBtn = RectF()
+        private val removeBtn = RectF()
 
         private fun grid(): Grid? = gridAt(pager.currentItem)
 
@@ -1651,6 +1675,18 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             done.set(width / 2f - w / 2, top, width / 2f + w / 2, top + dp(40))
             canvas.drawRoundRect(done, dp(20).toFloat(), dp(20).toFloat(), doneBg)
             canvas.drawText("Done", done.centerX(), done.centerY() - (doneText.descent() + doneText.ascent()) / 2, doneText)
+            if (item != null) {
+                styleBtn.set(done.left - dp(12) - w, top, done.left - dp(12), top + dp(40))
+                removeBtn.set(done.right + dp(12), top, done.right + dp(12) + w, top + dp(40))
+                canvas.drawRoundRect(styleBtn, dp(20).toFloat(), dp(20).toFloat(), doneBg)
+                canvas.drawRoundRect(removeBtn, dp(20).toFloat(), dp(20).toFloat(), doneBg)
+                val ty = styleBtn.centerY() - (doneText.descent() + doneText.ascent()) / 2
+                canvas.drawText("Style", styleBtn.centerX(), ty, doneText)
+                canvas.drawText("Remove", removeBtn.centerX(), ty, doneText)
+            } else {
+                styleBtn.setEmpty()
+                removeBtn.setEmpty()
+            }
         }
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -1662,6 +1698,20 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     if (done.contains(e.x, e.y)) {
                         dismissResize()
                         return true
+                    }
+                    item?.let { sel ->
+                        if (styleBtn.contains(e.x, e.y)) {
+                            if (sel.type in Item.CARDS) styleMenu(sel) else toast("Style is for widgets and cards")
+                            return true
+                        }
+                        if (removeBtn.contains(e.x, e.y)) {
+                            removeEverywhere(sel)
+                            if (sel.type == Item.WIDGET) widgets.delete(sel.widgetId)
+                            item = null
+                            saveAndRefresh()
+                            postInvalidateDelayed(60)
+                            return true
+                        }
                     }
                     val sel = item
                     val b = sel?.let { rectOf(it) }
@@ -1720,7 +1770,19 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             sel.y = ny
             sel.w = nw
             sel.h = nh
-            saveAndRefresh()
+            editChanged = true
+            val v = itemViews[sel]
+            val lp = v?.layoutParams as? CellLayout.LP
+            val cl = v?.parent as? CellLayout
+            if (lp != null && cl != null) {
+                // Move it in place; the page is rebuilt once when you tap Done.
+                lp.cx = nx; lp.cy = ny; lp.sw = nw; lp.sh = nh
+                if (g.maxRows > rows && ny + nh + FEED_SCALE > cl.rows) cl.rows = ny + nh + 3 * FEED_SCALE
+                cl.requestLayout()
+                save()
+            } else {
+                saveAndRefresh()
+            }
             postInvalidateDelayed(40)
         }
 

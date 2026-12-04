@@ -33,14 +33,23 @@ class LauncherWidgetView(ctx: Context) : AppWidgetHostView(ctx) {
         if (pressed && parent != null) longPressed = performLongClick()
     }
 
-    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-        handle(ev)
-        return longPressed
-    }
+    private var cancelled = false
 
-    override fun onTouchEvent(ev: MotionEvent): Boolean {
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         handle(ev)
-        return true
+        if (longPressed) {
+            // After a long-press, take the touch away from the widget's own buttons and lists.
+            if (!cancelled) {
+                val c = MotionEvent.obtain(ev)
+                c.action = MotionEvent.ACTION_CANCEL
+                super.dispatchTouchEvent(c)
+                c.recycle()
+                cancelled = true
+            }
+            return true
+        }
+        cancelled = false
+        return super.dispatchTouchEvent(ev) || true
     }
 
     private fun handle(ev: MotionEvent) {

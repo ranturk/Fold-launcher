@@ -51,13 +51,25 @@ open class TileFrame(ctx: Context) : FrameLayout(ctx) {
     private var longPressed = false
     private val checkLong = Runnable { if (pressed && parent != null) longPressed = performLongClick() }
 
-    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+    private var cancelled = false
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         handle(ev)
-        return longPressed
+        if (longPressed) {
+            if (!cancelled) {
+                val c = MotionEvent.obtain(ev)
+                c.action = MotionEvent.ACTION_CANCEL
+                super.dispatchTouchEvent(c)
+                c.recycle()
+                cancelled = true
+            }
+            return true
+        }
+        cancelled = false
+        return super.dispatchTouchEvent(ev) || true
     }
 
     override fun onTouchEvent(ev: MotionEvent): Boolean {
-        handle(ev)
         if (ev.actionMasked == MotionEvent.ACTION_UP && !longPressed && abs(ev.x - downX) < slop && abs(ev.y - downY) < slop) performClick()
         return true
     }
