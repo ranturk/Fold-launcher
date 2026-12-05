@@ -266,6 +266,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         when {
             popup?.isShowing == true -> popup?.dismiss()
             mediaSheet != null -> closeMediaSheet()
+            sideTray != null -> closeSideTray()
             folderOverlay != null -> closeFolderOverlay()
             jarvis != null -> closeJarvis()
             resizeFrame != null -> dismissResize()
@@ -475,6 +476,103 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     /** Where the dock pill sits: bottom, left or right (side docks stand vertically). */
     private var dockSide = "bottom"
     private val sideDock get() = dockSide != "bottom"
+
+    // ---- Side dock: the pill grows sideways into the screen to show the hidden row.
+    private var sideTray: FrameLayout? = null
+
+    private fun toggleSideTray() {
+        val open = sideTray
+        if (open != null) { closeSideTray(); return }
+        val right = dockSide == "right"
+        val lp0 = dock.layoutParams as FrameLayout.LayoutParams
+        val full = min(root.width - dp(24), dp(380))
+        val tray = FrameLayout(this).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0x52E8ECF2); setStroke(dp(1), 0x33FFFFFF); cornerRadius = dp(36).toFloat()
+            }
+            elevation = 0f
+            isClickable = true
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(18), dp(16), dp(16))
+            alpha = 0f
+        }
+        val cols = 4
+        var row: LinearLayout? = null
+        val entries = panel.trayEntries(drawer)
+        entries.forEachIndexed { i, token ->
+            if (i % cols == 0) {
+                row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                content.addView(row, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
+            }
+            val v: View = if (token.startsWith(Store.TRAY_FOLDER_PREFIX)) {
+                val id = token.removePrefix(Store.TRAY_FOLDER_PREFIX)
+                val f = drawer.trayFolders[id]
+                IconView(this, true, iconSize).apply {
+                    bind(FolderIconDrawable(f?.apps?.take(4)?.mapNotNull { repo.icon(it) } ?: emptyList()), f?.title ?: "Folder")
+                    setOnClickListener { closeSideTray(); openTrayFolder(id) }
+                }
+            } else {
+                IconView(this, true, iconSize).apply {
+                    bind(repo.icon(token), repo.label(token))
+                    setOnClickListener { closeSideTray(); repo.launch(token, it) }
+                }
+            }
+            row?.addView(v, LinearLayout.LayoutParams(0, WRAP, 1f))
+        }
+        if (entries.size % cols != 0) repeat(cols - entries.size % cols) { row?.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f)) }
+        if (entries.isEmpty()) content.addView(TextView(this).apply {
+            text = "Your hidden row is empty. Drag apps here from the app drawer."
+            setTextColor(0xCCFFFFFF.toInt()); textSize = 14f
+        })
+        // Quick row: flashlight, all apps, settings.
+        val quick = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        quick.addView(FlashlightButton(this), LinearLayout.LayoutParams(dp(54), dp(54)))
+        quick.addView(TextView(this).apply {
+            text = "All apps"; textSize = 15f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+            background = rounded(0x33FFFFFF, dp(999).toFloat())
+            setOnClickListener { closeSideTray(); panel.openTray() }
+        }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginStart = dp(10); marginEnd = dp(10) })
+        quick.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_settings); setColorFilter(Color.WHITE)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(0x33FFFFFF) }
+            setOnClickListener { closeSideTray(); startActivity(Intent(this@LauncherActivity, SettingsActivity::class.java)) }
+        }, LinearLayout.LayoutParams(dp(54), dp(54)))
+        content.addView(quick, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+        // Leave room for the dock on its own side of the pill.
+        tray.addView(content, FrameLayout.LayoutParams(full - dockH - dp(6), WRAP, Gravity.CENTER_VERTICAL or if (right) Gravity.START else Gravity.END))
+        val lp = FrameLayout.LayoutParams(dockH + dp(6), lp0.height, lp0.gravity).apply { marginStart = lp0.marginStart; marginEnd = lp0.marginEnd }
+        root.addView(tray, root.indexOfChild(dock), lp)
+        sideTray = tray
+        dock.background?.alpha = 0
+        android.animation.ValueAnimator.ofInt(dockH + dp(6), full).apply {
+            duration = 340
+            interpolator = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+            addUpdateListener { lp.width = it.animatedValue as Int; tray.layoutParams = lp }
+            start()
+        }
+        content.animate().alpha(1f).setStartDelay(120).setDuration(260).start()
+    }
+
+    private fun closeSideTray() {
+        val tray = sideTray ?: return
+        sideTray = null
+        val lp = tray.layoutParams as FrameLayout.LayoutParams
+        (tray.getChildAt(0))?.animate()?.alpha(0f)?.setDuration(120)?.start()
+        android.animation.ValueAnimator.ofInt(lp.width, dockH + dp(6)).apply {
+            duration = 260
+            interpolator = android.view.animation.PathInterpolator(0.4f, 0f, 0.2f, 1f)
+            addUpdateListener { lp.width = it.animatedValue as Int; tray.layoutParams = lp }
+            doOnEndCompat { root.removeView(tray); dock.background?.alpha = 255 }
+            start()
+        }
+    }
+
+    private fun android.animation.Animator.doOnEndCompat(f: () -> Unit) = addListener(object : android.animation.AnimatorListenerAdapter() {
+        override fun onAnimationEnd(a: android.animation.Animator) = f()
+    })
 
     private fun overDock(x: Float, y: Float): Boolean {
         val dl = IntArray(2)
@@ -1021,7 +1119,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 }
                 setOnClickListener {
                     it.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
-                    if (panel.isOpen()) panel.close() else panel.openTray()
+                    if (sideDock) toggleSideTray()
+                    else if (panel.isOpen()) panel.close() else panel.openTray()
                 }
             }, LinearLayout.LayoutParams(dp(36), dp(36)).apply {
                 gravity = if (sideDock) Gravity.CENTER_HORIZONTAL else Gravity.CENTER_VERTICAL
