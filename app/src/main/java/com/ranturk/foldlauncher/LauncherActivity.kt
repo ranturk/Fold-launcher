@@ -2937,6 +2937,36 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     override fun handoff(): View? = resizeFrame?.takeIf { it.holding }
 
+    // ---- Clean screen: widgets flow off the screen and back (two-finger swipe, or the long-press menu).
+    private var cleaned = false
+
+    override fun onTwoFingerSwipe(up: Boolean) {
+        if (resizeFrame != null || drag != null) return
+        if (up && !cleaned) setCleaned(true) else if (!up && cleaned) setCleaned(false) else setCleaned(!cleaned)
+    }
+
+    private fun setCleaned(on: Boolean) {
+        val cl = currentCellLayout() ?: return
+        cleaned = on
+        val h = root.height.toFloat()
+        val ease = android.view.animation.PathInterpolator(0.4f, 0f, 0.2f, 1f)
+        val kids = (0 until cl.childCount).map { cl.getChildAt(it) }.sortedBy { it.top + it.left / 4 }
+        kids.forEachIndexed { i, v ->
+            v.animate().cancel()
+            if (on) {
+                // Drift up and away, each a beat after the last, with a little tilt.
+                v.animate().translationY(-h * (0.7f + (i % 3) * 0.12f)).translationX(((v.left + v.width / 2f) - root.width / 2f) * 0.25f)
+                    .rotation(if (i % 2 == 0) -6f else 6f).alpha(0f).setStartDelay((i * 28L).coerceAtMost(500))
+                    .setDuration(520).setInterpolator(ease).withEndAction { v.visibility = View.INVISIBLE }.start()
+            } else {
+                v.visibility = View.VISIBLE
+                v.animate().translationY(0f).translationX(0f).rotation(0f).alpha(1f)
+                    .setStartDelay(((kids.size - i) * 22L).coerceAtMost(420)).setDuration(560)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator(1.8f)).withEndAction(null).start()
+            }
+        }
+    }
+
     /** Short long-press menu: the main actions up top, everything you can add tucked into "Add…". */
     private fun compactMenu(opts: List<Pair<String, () -> Unit>>): List<Pair<String, () -> Unit>> {
         val adds = opts.filter { it.first.startsWith("Add ") && it.first != "Add widget" }
@@ -2944,6 +2974,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val settings = opts.filter { it.first == "Launcher settings" || it.first == "Hidden apps" }
         val out = mutableListOf<Pair<String, () -> Unit>>()
         opts.firstOrNull { it.first == "Edit layout" }?.let { out += it }
+        out += opt(if (cleaned) "Show widgets" else "Clear screen") { setCleaned(!cleaned) }
         opts.firstOrNull { it.first == "Add widget" }?.let { out += it }
         if (adds.isNotEmpty()) out += opt("Add…") { menu("Add", adds) }
         opts.firstOrNull { it.first == "Wallpaper…" }?.let { out += it }

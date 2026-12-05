@@ -130,6 +130,7 @@ class IconView(ctx: Context, showLabel: Boolean, iconSize: Int) : LinearLayout(c
     }
 
     fun setBadge(n: Int) {
+        if (n > badge && isAttachedToWindow) NotifyMotion.play(this)
         if (n != badge) {
             badge = n
             invalidate()

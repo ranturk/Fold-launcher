@@ -21,6 +21,8 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
         fun onDebug(msg: String) {}
         /** A view that should receive the rest of the current touch (edit mode taking over a long-press). */
         fun handoff(): View? = null
+        /** Two fingers swiped up or down anywhere. */
+        fun onTwoFingerSwipe(up: Boolean) {}
         fun onItemDrag(action: Int, x: Float, y: Float)
         fun onQuickTap(x: Float, y: Float)
     }
@@ -66,9 +68,38 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
         return null
     }
 
+    private var twoActive = false
+    private var twoY = 0f
+
+    private fun avgY(ev: MotionEvent): Float {
+        var t = 0f
+        for (i in 0 until ev.pointerCount) t += ev.getY(i)
+        return t / ev.pointerCount
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         lastX = ev.x
         lastY = ev.y
+        // Two-finger swipe (clear the screen / bring widgets back).
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_POINTER_DOWN -> if (ev.pointerCount == 2) { twoActive = true; twoY = avgY(ev) }
+            MotionEvent.ACTION_MOVE -> if (twoActive && ev.pointerCount >= 2) {
+                val dy = avgY(ev) - twoY
+                if (kotlin.math.abs(dy) > resources.displayMetrics.density * 90) {
+                    twoActive = false
+                    removeCallbacks(lpRun)
+                    val cancel = MotionEvent.obtain(ev)
+                    cancel.action = MotionEvent.ACTION_CANCEL
+                    cancelling = true
+                    super.dispatchTouchEvent(cancel)
+                    cancelling = false
+                    cancel.recycle()
+                    callback?.onTwoFingerSwipe(dy < 0)
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> twoActive = false
+        }
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 lpX = ev.x; lpY = ev.y

@@ -136,6 +136,8 @@ class MailCard(
         }
     }
 
+    private var lastCount = -1
+
     private fun mails() = MailStore.mails.filter { it.pkg == pkg && (account.isNullOrBlank() || it.account.contains(account, true)) }.take(5)
 
     private fun page() = LinearLayout(context).apply {
@@ -191,40 +193,120 @@ class MailCard(
         }
     }
 
-    /** Tap an email: read it, reply right here, or open it in the app. */
+    /**
+     * Tap an email: a notification-style card. Slide it sideways to dismiss the email, reply inline,
+     * use the app's own buttons (Archive, Delete, Mark read…), or open that exact email.
+     */
     private fun openMail(m: MailStore.Mail) {
-        val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(18), dp(22), dp(4)) }
-        col.addView(TextView(context).apply {
-            text = m.sender; textSize = 18f; typeface = android.graphics.Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
-        })
-        col.addView(TextView(context).apply {
-            text = m.subject; textSize = 14.5f; setTextColor(0xCCFFFFFF.toInt()); setPadding(0, dp(6), 0, dp(10))
-            maxLines = 8; ellipsize = TextUtils.TruncateAt.END
-        })
-        val input = android.widget.EditText(context).apply {
-            hint = "Write a reply…"
-            minLines = 2
-            setTextColor(Color.WHITE)
-            setHintTextColor(0x88FFFFFF.toInt())
-            background = GradientDrawable().apply { setColor(0x22FFFFFF); cornerRadius = dp(16).toFloat() }
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+        val ctx = context
+        val d = android.app.Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        d.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0x80000000.toInt()))
+        d.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        val root = FrameLayout(ctx).apply { setOnClickListener { d.dismiss() } }
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+            background = Ui.panel(ctx, 28)
+            isClickable = true
         }
-        val canReply = m.reply != null
-        if (canReply) col.addView(input)
-        val d = android.app.AlertDialog.Builder(context)
-            .setView(col)
-            .setNegativeButton("Open in ${appKey?.let { repo.label(it) } ?: "app"}") { _, _ ->
-                if (m.intent == null || !sendPending(context, m.intent)) appKey?.let { repo.launch(it, this) }
+        // Header: app icon, app/account, time
+        val head = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(ImageView(ctx).apply { setImageDrawable(appKey?.let { repo.icon(it) }) }, LinearLayout.LayoutParams(dp(22), dp(22)))
+        head.addView(TextView(ctx).apply {
+            text = listOfNotNull(appKey?.let { repo.label(it) }, m.account.ifBlank { null }).joinToString("  ·  ")
+            textSize = 12.5f; setTextColor(Ui.MUTED); maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(8), 0, dp(8), 0)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(TextView(ctx).apply {
+            text = android.text.format.DateUtils.getRelativeTimeSpanString(m.time, System.currentTimeMillis(), 60_000)
+            textSize = 12f; setTextColor(Ui.MUTED)
+        })
+        card.addView(head)
+        card.addView(TextView(ctx).apply {
+            text = m.sender; textSize = 18f; typeface = android.graphics.Typeface.DEFAULT_BOLD; setTextColor(Ui.TEXT)
+            setPadding(0, dp(12), 0, 0)
+        })
+        card.addView(TextView(ctx).apply {
+            text = m.body.ifBlank { m.subject }; textSize = 14.5f; setTextColor(0xD9F2F4F7.toInt()); maxLines = 10
+            ellipsize = TextUtils.TruncateAt.END; setLineSpacing(0f, 1.15f); setPadding(0, dp(6), 0, 0)
+        })
+        // Inline reply (hidden until Reply is tapped)
+        val replyRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = GONE }
+        val input = android.widget.EditText(ctx).apply {
+            hint = "Reply to ${m.sender}"; textSize = 15f; setTextColor(Ui.TEXT); setHintTextColor(0x66FFFFFF)
+            background = GradientDrawable().apply { setColor(0x1AFFFFFF); cornerRadius = dp(999).toFloat() }
+            setPadding(dp(16), dp(11), dp(16), dp(11)); maxLines = 4
+        }
+        replyRow.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
+        replyRow.addView(ImageView(ctx).apply {
+            setImageResource(R.drawable.ic_send); setColorFilter(0xFF111111.toInt()); setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
+            setOnClickListener {
+                val t = input.text.toString().trim()
+                if (t.isNotEmpty() && m.reply != null) { sendReply(m.reply, t); d.dismiss() }
             }
-            .apply {
-                if (canReply) setPositiveButton("Send") { _, _ ->
-                    val text = input.text.toString().trim()
-                    if (text.isNotEmpty()) sendReply(m.reply!!, text)
+        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
+        card.addView(replyRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+        // Action chips: Reply, the app's own actions, Open
+        val chips = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        fun chip(t: String, primary: Boolean = false, f: () -> Unit) = TextView(ctx).apply {
+            text = t; textSize = 13.5f; typeface = android.graphics.Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+            setTextColor(if (primary) 0xFF111111.toInt() else Ui.TEXT)
+            background = GradientDrawable().apply { setColor(if (primary) Color.WHITE else 0x1FFFFFFF); cornerRadius = dp(999).toFloat() }
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setOnClickListener { f() }
+        }
+        if (m.reply != null) chips.addView(chip("Reply") {
+            replyRow.visibility = VISIBLE; input.requestFocus()
+            ctx.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.showSoftInput(input, 0)
+        })
+        m.actions.filter { it.remoteInputs.isNullOrEmpty() && !it.title.isNullOrBlank() }.take(2).forEach { a ->
+            chips.addView(chip(a.title.toString()) { sendPending(ctx, a.actionIntent); d.dismiss() },
+                LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        }
+        chips.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+        chips.addView(chip("Open", true) {
+            d.dismiss()
+            // The exact email first; then this card's web inbox; then the app.
+            if (m.intent == null || !sendPending(ctx, m.intent)) { if (webUrl != null) openWeb() else appKey?.let { repo.launch(it, this) } }
+        })
+        card.addView(android.widget.HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false; addView(chips) },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+        card.addView(TextView(ctx).apply {
+            text = "Slide sideways to dismiss"; textSize = 11.5f; setTextColor(0x66FFFFFF); gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, 0)
+        })
+        // Swipe the card away to dismiss the email notification.
+        var downX = 0f
+        card.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> { downX = e.rawX; false }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - downX
+                    if (kotlin.math.abs(dx) > dp(12)) { v.translationX = dx; v.alpha = 1f - kotlin.math.abs(dx) / v.width; true } else false
                 }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    val dx = e.rawX - downX
+                    if (kotlin.math.abs(dx) > v.width * 0.3f) {
+                        v.animate().translationX(if (dx > 0) v.width * 1.2f else -v.width * 1.2f).alpha(0f).setDuration(200)
+                            .withEndAction { d.dismiss() }.start()
+                        if (m.key.isNotEmpty()) BadgeService.dismiss(m.key)
+                        true
+                    } else {
+                        v.animate().translationX(0f).alpha(1f).setDuration(200).start()
+                        kotlin.math.abs(dx) > dp(12)
+                    }
+                }
+                else -> false
             }
-            .create()
-        d.window?.setBackgroundDrawable(GradientDrawable().apply { setColor(0xF21B1D22.toInt()); cornerRadius = dp(26).toFloat() })
+        }
+        val w = kotlin.math.min(ctx.resources.displayMetrics.widthPixels - dp(24), dp(480))
+        root.addView(card, FrameLayout.LayoutParams(w, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(24) })
+        d.setContentView(root)
+        card.translationY = dp(60).toFloat(); card.alpha = 0f
         d.show()
+        card.animate().translationY(0f).alpha(1f).setDuration(260).setInterpolator(PathInterpolator(0.2f, 0f, 0f, 1f)).start()
     }
 
     private fun sendReply(a: android.app.Notification.Action, text: String) {
@@ -268,6 +350,8 @@ class MailCard(
         val list = mails()
         if (idx >= list.size) idx = 0
         val n = appKey?.let { Badges.countFor(listOf(it)) }?.takeIf { it > 0 } ?: list.size
+        if (n > lastCount && lastCount >= 0) NotifyMotion.play(this)
+        lastCount = n
         count.visibility = if (n > 0) VISIBLE else GONE
         count.text = if (n > 99) "99+" else "$n"
         val m = list.getOrNull(idx)
@@ -527,11 +611,8 @@ class TileBadge(private val view: View, private val keys: () -> List<String>) {
     }
 
     private fun pulse() {
-        view.animate().cancel()
-        view.animate().scaleX(1.06f).scaleY(1.06f).setDuration(180).withEndAction {
-            view.animate().scaleX(1f).scaleY(1f).setDuration(320)
-                .setInterpolator(android.view.animation.OvershootInterpolator(2f)).start()
-        }.start()
+        NotifyMotion.play(view)
+        if (NotifyMotion.mode(view.context) == "none") return
         ValueAnimator.ofFloat(1f, 0f).apply {
             duration = 1400
             addUpdateListener { glow = it.animatedValue as Float; view.invalidate() }
@@ -765,5 +846,26 @@ class VolumePill(ctx: Context, colorName: String? = null) : SliderPill(ctx, colo
     override fun onDetachedFromWindow() {
         context.contentResolver.unregisterContentObserver(observer)
         super.onDetachedFromWindow()
+    }
+}
+
+/** How a tile moves when a new notification arrives (Settings: "Notification motion"). */
+object NotifyMotion {
+    fun mode(c: Context) = Prefs.sp(c).getString("notify_motion", "pulse") ?: "pulse"
+
+    fun play(v: View) {
+        val d = v.resources.displayMetrics.density
+        when (mode(v.context)) {
+            "wiggle" -> android.animation.ObjectAnimator.ofFloat(v, "rotation", 0f, -6f, 6f, -5f, 5f, -3f, 3f, 0f).apply {
+                duration = 650; start()
+            }
+            "bounce" -> android.animation.ObjectAnimator.ofFloat(v, "translationY", 0f, -14 * d, 0f, -6 * d, 0f).apply {
+                duration = 600; interpolator = android.view.animation.DecelerateInterpolator(); start()
+            }
+            "pulse" -> v.animate().scaleX(1.07f).scaleY(1.07f).setDuration(170).withEndAction {
+                v.animate().scaleX(1f).scaleY(1f).setDuration(320).setInterpolator(android.view.animation.OvershootInterpolator(2f)).start()
+            }.start()
+            else -> {}
+        }
     }
 }

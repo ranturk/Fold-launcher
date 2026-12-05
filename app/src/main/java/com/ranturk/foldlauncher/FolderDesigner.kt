@@ -140,12 +140,17 @@ object CardArt {
     }
 }
 
-/** A folder shown as its symbol: the whole widget is the icon. Tap opens the folder. */
-class FolderCard(ctx: Context, @Suppress("UNUSED_PARAMETER") repo: AppRepository, private val title: String, private val apps: List<String>, style: String) : View(ctx) {
+/**
+ * A folder card. Small: the whole tile is the symbol. Larger (about 2×2 and up): a live card like the
+ * Home Assistant tile, with the symbol and name on top and the folder's apps below, each with a red dot
+ * when it has a notification. Tap an app to open it, or anywhere else to open the folder.
+ */
+class FolderCard(ctx: Context, private val repo: AppRepository, private val title: String, private val apps: List<String>, style: String) : View(ctx) {
     private val st = CardArt.Style.parse(style)
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     /** Total notifications for every app in the folder. */
     private val badge = TileBadge(this) { apps }
+    private val hits = ArrayList<Pair<RectF, String>>()
     override fun onAttachedToWindow() { super.onAttachedToWindow(); badge.attach() }
     override fun onDetachedFromWindow() { badge.detach(); super.onDetachedFromWindow() }
 
@@ -154,15 +159,81 @@ class FolderCard(ctx: Context, @Suppress("UNUSED_PARAMETER") repo: AppRepository
         isLongClickable = true
     }
 
+    private val live get() = width >= dp(150) && height >= dp(110) && apps.isNotEmpty()
+
     override fun onDraw(c: Canvas) {
-        CardArt.draw(c, width.toFloat(), height.toFloat(), st, title, p, resources.displayMetrics.density)
+        val d = resources.displayMetrics.density
+        if (!live) {
+            hits.clear()
+            CardArt.draw(c, width.toFloat(), height.toFloat(), st, title, p, d)
+        } else drawLive(c, d)
         badge.draw(c)
+    }
+
+    private fun drawLive(c: Canvas, d: Float) {
+        val w = width.toFloat(); val h = height.toFloat()
+        // Background only (same gradient and gloss as the symbol card).
+        CardArt.draw(c, w, h, CardArt.Style("", st.design, false), null, p, d)
+        val pad = 16 * d
+        val sym = 22 * d
+        CardArt.path(st.symbol)?.let { path ->
+            val m = Matrix().apply { setScale(sym / 24f, sym / 24f); postTranslate(pad, pad) }
+            p.color = Color.WHITE
+            c.drawPath(Path(path).apply { transform(m) }, p)
+        }
+        p.color = Color.WHITE; p.typeface = Typeface.DEFAULT_BOLD; p.textAlign = Paint.Align.LEFT
+        p.textSize = min(16 * d, h * 0.12f)
+        c.drawText(title, pad + sym + 8 * d, pad + sym / 2 - (p.descent() + p.ascent()) / 2, p)
+        p.typeface = Typeface.DEFAULT
+        // App icons
+        hits.clear()
+        val top = pad + sym + 12 * d
+        val availH = h - top - pad
+        val availW = w - pad * 2
+        val gap = 10 * d
+        val icon = min(44 * d, min(availH, (availW - gap * 3) / 4))
+        val cols = ((availW + gap) / (icon + gap)).toInt().coerceAtLeast(1)
+        val rows = ((availH + gap) / (icon + gap)).toInt().coerceAtLeast(1)
+        val max = cols * rows
+        val shown = if (apps.size > max) apps.take(max - 1) else apps
+        shown.forEachIndexed { i, k ->
+            val x = pad + (i % cols) * (icon + gap)
+            val y = top + (i / cols) * (icon + gap)
+            val dr = repo.icon(k) ?: return@forEachIndexed
+            dr.setBounds(x.toInt(), y.toInt(), (x + icon).toInt(), (y + icon).toInt())
+            dr.draw(c)
+            hits += RectF(x, y, x + icon, y + icon) to k
+            if (Badges.countFor(listOf(k)) > 0) {
+                p.color = Color.WHITE
+                c.drawCircle(x + icon - 3 * d, y + 3 * d, 6.5f * d, p)
+                p.color = 0xFFE5484D.toInt()
+                c.drawCircle(x + icon - 3 * d, y + 3 * d, 5 * d, p)
+            }
+        }
+        if (apps.size > max) {
+            val i = max - 1
+            val x = pad + (i % cols) * (icon + gap)
+            val y = top + (i / cols) * (icon + gap)
+            p.color = 0x33FFFFFF
+            c.drawRoundRect(x, y, x + icon, y + icon, icon * 0.3f, icon * 0.3f, p)
+            p.color = Color.WHITE; p.textAlign = Paint.Align.CENTER; p.typeface = Typeface.DEFAULT_BOLD; p.textSize = icon * 0.32f
+            c.drawText("+${apps.size - i}", x + icon / 2, y + icon / 2 - (p.descent() + p.ascent()) / 2, p)
+            p.typeface = Typeface.DEFAULT
+        }
     }
 
     override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
         when (e.actionMasked) {
-            android.view.MotionEvent.ACTION_DOWN -> animate().scaleX(0.96f).scaleY(0.96f).setDuration(90).start()
-            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+            android.view.MotionEvent.ACTION_DOWN -> animate().scaleX(0.97f).scaleY(0.97f).setDuration(90).start()
+            android.view.MotionEvent.ACTION_CANCEL -> animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+            android.view.MotionEvent.ACTION_UP -> {
+                animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+                val hit = hits.firstOrNull { it.first.contains(e.x, e.y) }
+                if (hit != null && e.eventTime - e.downTime < 400) {
+                    repo.launch(hit.second, this)
+                    return true
+                }
+            }
         }
         return super.onTouchEvent(e)
     }

@@ -53,7 +53,8 @@ object Ui {
             "control" in l -> R.drawable.ic_power
             "time" in l -> R.drawable.ic_clock
             "app info" in l || "info" == l -> R.drawable.ic_info
-            "hide" in l || "hidden" in l -> R.drawable.ic_hide
+            "hide" in l || "hidden" in l || "clear screen" in l -> R.drawable.ic_hide
+            "show widgets" in l -> R.drawable.ic_widgets
             "folder" in l -> R.drawable.ic_folder
             "widget" in l -> R.drawable.ic_widgets
             "label" in l || "section" in l -> R.drawable.ic_label

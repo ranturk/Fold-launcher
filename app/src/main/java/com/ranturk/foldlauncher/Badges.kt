@@ -60,7 +60,11 @@ object LiveStore {
 }
 
 object MailStore {
-    class Mail(val pkg: String, val sender: String, val subject: String, val time: Long, val intent: android.app.PendingIntent?, val account: String = "", val reply: Notification.Action? = null)
+    class Mail(
+        val pkg: String, val sender: String, val subject: String, val time: Long, val intent: android.app.PendingIntent?,
+        val account: String = "", val reply: Notification.Action? = null,
+        val key: String = "", val actions: List<Notification.Action> = emptyList(), val body: String = "",
+    )
 
     private val MAIL_APPS = setOf(
         "com.google.android.gm", "com.microsoft.office.outlook", "com.samsung.android.email.provider",
@@ -85,6 +89,16 @@ object MailStore {
 class BadgeService : NotificationListenerService() {
     private val main = Handler(Looper.getMainLooper())
 
+    companion object {
+        @Volatile var instance: BadgeService? = null
+
+        /** Swipe an email away from a card: clears its notification (like sliding it off the shade). */
+        fun dismiss(key: String) = try { instance?.cancelNotification(key); true } catch (e: Exception) { false }
+    }
+
+    override fun onCreate() { super.onCreate(); instance = this }
+    override fun onDestroy() { instance = null; super.onDestroy() }
+
     override fun onListenerConnected() = recompute()
     override fun onListenerDisconnected() {
         main.post { Badges.update(emptyMap()) }
@@ -108,6 +122,15 @@ class BadgeService : NotificationListenerService() {
         val map = HashMap<String, Int>()
         val mails = ArrayList<MailStore.Mail>()
         val withChildren = HashSet<String>()
+        // Outlook / Gmail put the account address on the group summary; children borrow it.
+        val groupAccount = HashMap<String, String>()
+        for (sbn in list) {
+            val n = sbn.notification
+            if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0 && n.group != null) {
+                val a = (n.extras.getCharSequence(Notification.EXTRA_SUB_TEXT) ?: n.extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT))?.toString()
+                if (!a.isNullOrBlank()) groupAccount[sbn.packageName + "|" + n.group] = a
+            }
+        }
         for (sbn in list) {
             if (!MailStore.isMail(sbn)) continue
             val n = sbn.notification
@@ -116,9 +139,12 @@ class BadgeService : NotificationListenerService() {
             if (!summary) {
                 val sender = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: continue
                 val subject = (ex.getCharSequence(Notification.EXTRA_TEXT) ?: ex.getCharSequence(Notification.EXTRA_BIG_TEXT))?.toString() ?: ""
-                val acct = (ex.getCharSequence(Notification.EXTRA_SUB_TEXT) ?: ex.getCharSequence(Notification.EXTRA_SUMMARY_TEXT))?.toString() ?: ""
+                val acct = (ex.getCharSequence(Notification.EXTRA_SUB_TEXT) ?: ex.getCharSequence(Notification.EXTRA_SUMMARY_TEXT))?.toString()
+                    ?.takeIf { it.isNotBlank() } ?: groupAccount[sbn.packageName + "|" + n.group] ?: ""
                 val reply = n.actions?.firstOrNull { it.remoteInputs?.isNotEmpty() == true }
-                mails.add(MailStore.Mail(sbn.packageName, sender, subject, sbn.postTime, n.contentIntent, acct, reply))
+                val body = (ex.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString() ?: ""
+                mails.add(MailStore.Mail(sbn.packageName, sender, subject, sbn.postTime, n.contentIntent, acct, reply,
+                    sbn.key, n.actions?.toList() ?: emptyList(), body))
                 withChildren.add(sbn.packageName)
             }
         }
