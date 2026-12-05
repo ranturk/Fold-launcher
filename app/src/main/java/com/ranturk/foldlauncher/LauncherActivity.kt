@@ -486,56 +486,71 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         if (open != null) { closeSideTray(); return }
         val right = dockSide == "right"
         val lp0 = dock.layoutParams as FrameLayout.LayoutParams
-        val full = min(root.width - dp(24), dp(380))
         val tray = FrameLayout(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(0x52E8ECF2); setStroke(dp(1), 0x33FFFFFF); cornerRadius = dp(36).toFloat()
+                setColor(0x52E8ECF2); setStroke(dp(1), 0x33FFFFFF); cornerRadius = dp(999).toFloat()
             }
-            elevation = 0f
             isClickable = true
         }
+        // Hidden apps stand in columns just like the dock; the pill only grows by as many columns as needed.
+        val perCol = dockCount
+        val tokens = panel.trayEntries(drawer)
+        val slots = tokens.size + 1 // + "All apps"
+        val nCols = max(1, (slots + perCol - 1) / perCol)
+        val colW = dockH
         val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(18), dp(16), dp(16))
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dock.paddingTop, 0, dock.paddingBottom)
             alpha = 0f
         }
-        val cols = 4
-        var row: LinearLayout? = null
-        val entries = panel.trayEntries(drawer)
-        entries.forEachIndexed { i, token ->
-            if (i % cols == 0) {
-                row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                content.addView(row, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
-            }
-            val v: View = if (token.startsWith(Store.TRAY_FOLDER_PREFIX)) {
+        val views = tokens.map { token ->
+            if (token.startsWith(Store.TRAY_FOLDER_PREFIX)) {
                 val id = token.removePrefix(Store.TRAY_FOLDER_PREFIX)
                 val f = drawer.trayFolders[id]
-                IconView(this, true, iconSize).apply {
+                IconView(this, false, iconSize).apply {
                     bind(FolderIconDrawable(f?.apps?.take(4)?.mapNotNull { repo.icon(it) } ?: emptyList()), f?.title ?: "Folder")
                     setOnClickListener { closeSideTray(); openTrayFolder(id) }
                 }
             } else {
-                IconView(this, true, iconSize).apply {
+                IconView(this, false, iconSize).apply {
                     bind(repo.icon(token), repo.label(token))
                     setOnClickListener { closeSideTray(); repo.launch(token, it) }
                 }
             }
-            row?.addView(v, LinearLayout.LayoutParams(0, WRAP, 1f))
+        } + ImageView(this).apply {
+            // All apps: opens the full app drawer.
+            setImageDrawable(object : android.graphics.drawable.Drawable() {
+                val pp = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+                override fun draw(c: android.graphics.Canvas) {
+                    val b = bounds
+                    val step = b.width() / 3f
+                    for (i in 0..2) for (j in 0..2) c.drawCircle(b.left + step * (i + 0.5f), b.top + step * (j + 0.5f), step * 0.16f, pp)
+                }
+                override fun setAlpha(a: Int) {}
+                override fun setColorFilter(cf: android.graphics.ColorFilter?) {}
+                @Deprecated("Deprecated in Java")
+                override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
+            })
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            setOnClickListener { closeSideTray(); panel.openFull() }
         }
-        if (entries.size % cols != 0) repeat(cols - entries.size % cols) { row?.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f)) }
-        if (entries.isEmpty()) content.addView(TextView(this).apply {
-            text = "Your hidden row is empty. Drag apps here from the app drawer."
-            setTextColor(0xCCFFFFFF.toInt()); textSize = 14f
+        val columns = (0 until nCols).map { c ->
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                for (r in 0 until perCol) {
+                    val v = views.getOrNull(c * perCol + r) ?: View(this@LauncherActivity)
+                    addView(v, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                }
+            }
+        }
+        // The column nearest the dock fills first.
+        (if (right) columns.reversed() else columns).forEach { content.addView(it, LinearLayout.LayoutParams(colW, MATCH)) }
+        val full = dockH + dp(6) + nCols * colW + dp(8)
+        tray.addView(content, FrameLayout.LayoutParams(nCols * colW, MATCH, if (right) Gravity.START else Gravity.END).apply {
+            if (right) marginStart = dp(6) else marginEnd = dp(6)
         })
-        val quick = TextView(this).apply {
-            text = "All apps"; textSize = 15f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-            background = rounded(0x33FFFFFF, dp(999).toFloat())
-            setPadding(0, dp(12), 0, dp(12))
-            setOnClickListener { closeSideTray(); panel.openTray() }
-        }
-        content.addView(quick, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
-        // Leave room for the dock on its own side of the pill.
-        tray.addView(content, FrameLayout.LayoutParams(full - dockH - dp(6), WRAP, Gravity.CENTER_VERTICAL or if (right) Gravity.START else Gravity.END))
         val lp = FrameLayout.LayoutParams(dockH + dp(6), lp0.height, lp0.gravity).apply { marginStart = lp0.marginStart; marginEnd = lp0.marginEnd }
         root.addView(tray, root.indexOfChild(dock), lp)
         sideTray = tray
@@ -728,7 +743,12 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     }
                 }
             }
-            Item.FOLDER -> IconView(this, labels, iconSize).apply {
+            Item.FOLDER -> if (source == Source.HOME && item.style?.startsWith("card|") == true) {
+                FolderCard(this, repo, item.title ?: "Folder", item.apps, item.style!!).apply {
+                    setOnClickListener { openHomeFolder(item) }
+                    setOnLongClickListener { holdThenEdit(it, item, index); true }
+                }
+            } else IconView(this, labels, iconSize).apply {
                 bind(folderIcon(item.apps), item.title ?: "Folder")
                 Badges.bind(this, item.apps)
                 setOnClickListener { openHomeFolder(item) }
@@ -761,6 +781,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 }
                 tile.setOnLongClickListener { holdThenEdit(it, item, index); true }
                 tile
+            }
+            Item.LOGO -> {
+                val key = item.key ?: return null
+                if (!repo.apps.containsKey(key)) return null
+                LogoTile(this, repo, key).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
             }
             Item.SHORTCUT -> {
                 val key = item.key ?: return null
@@ -990,6 +1015,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             opt("VPN card (wide)") { place(Item(Item.VPN), wide, 1) },
             opt("Flashlight button") { place(Item(Item.FLASH), 1, 2) },
             opt("Alarm button") { place(Item(Item.ALARM), 1, 2) },
+            opt("Folder card…") { folderCardWizard(null) { item -> place(item, 2, 2) } },
+            opt("App logo tile…") { pickApp { k -> place(Item(Item.LOGO, key = k), 1, 1) } },
             opt("App or shortcut button…") {
                 pickApp { k ->
                     val scs = repo.shortcuts(k)
@@ -2058,6 +2085,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                         if (styleBtn.contains(e.x, e.y)) {
                             when {
                                 sel.type in Item.CARDS -> styleMenu(sel)
+                                sel.type == Item.FOLDER && sel.style?.startsWith("card|") == true ->
+                                    folderCardWizard(sel) { saveAndRefresh() }
                                 sel.type == Item.LIVE -> menu("Bubble colour", listOf(
                                     opt("App colour") { sel.style = null; saveAndRefresh() },
                                     opt("Changes with status (e.g. VPN location)") { sel.style = "status"; saveAndRefresh() },
@@ -2946,7 +2975,44 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         return out
     }
 
-    private fun labelDialog(current: String, onSave: (String) -> Unit) {
+    /**
+     * Make or restyle a folder card: name, symbol, design, then the apps inside.
+     * Editing an existing card keeps its apps and skips straight to the look.
+     */
+    private fun folderCardWizard(existing: Item?, done: (Item) -> Unit) {
+        fun pickLook(item: Item, after: () -> Unit) {
+            menu("Symbol", CardDesigns.symbols.map { (sym, label) ->
+                opt("$sym  $label") {
+                    menu("Design", CardDesigns.names.map { d ->
+                        opt(d) { item.style = "card|$sym|$d"; after() }
+                    })
+                }
+            })
+        }
+        if (existing != null) {
+            pickLook(existing) { done(existing) }
+            return
+        }
+        labelDialog("", "Folder name") { name ->
+            val item = Item(Item.FOLDER, title = name)
+            pickLook(item) {
+                val all = repo.apps.keys.sortedBy { repo.label(it).lowercase() }
+                val labels = all.map { repo.label(it) }.toTypedArray()
+                val checked = BooleanArray(all.size)
+                AlertDialog.Builder(this)
+                    .setTitle("Apps in $name")
+                    .setMultiChoiceItems(labels, checked) { _, i, on -> checked[i] = on }
+                    .setPositiveButton("Create") { _, _ ->
+                        all.forEachIndexed { i, k -> if (checked[i]) item.apps.add(k) }
+                        done(item)
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun labelDialog(current: String, title: String = "Section label", onSave: (String) -> Unit) {
         val input = EditText(this)
         input.setText(current)
         input.hint = "e.g. Social & Communication"
@@ -2955,7 +3021,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         frame.setPadding(dp(20), dp(8), dp(20), 0)
         frame.addView(input)
         AlertDialog.Builder(this)
-            .setTitle("Section label")
+            .setTitle(title)
             .setView(frame)
             .setPositiveButton("Save") { _, _ -> onSave(input.text.toString().ifBlank { "Section" }) }
             .setNegativeButton("Cancel", null)

@@ -44,6 +44,7 @@ class Item(
         const val FLASH = "flash"
         const val ALARM = "alarm"
         const val SHORTCUT = "shortcut"
+        const val LOGO = "logo"
         const val MAIL = "mail"
         val CARDS = setOf(WIDGET, MEDIA, INBOX, CALENDAR, WEATHER, HA)
 

@@ -549,6 +549,14 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
         animateTo(trayOffset())
     }
 
+    /** Straight to the full app drawer. */
+    fun openFull() {
+        anim?.cancel()
+        if (!isOpen()) translationY = height.toFloat()
+        visibility = VISIBLE
+        animateTo(0f)
+    }
+
     fun trayCapacity() = trayCols * TRAY_ROWS
 
     fun startDrag() {
