@@ -55,25 +55,38 @@ abstract class StatusTile(ctx: Context, private val iconRes: Int, private val ti
         val i = 3 * d
         val r = tileRadius(this, w, h)
         val on = active()
-        val cols = if (on) colors() else intArrayOf(0xFF3A3E46.toInt(), 0xFF24272D.toInt())
-        p.shader = LinearGradient(0f, 0f, w * 0.4f, h, cols[0], cols[1], Shader.TileMode.CLAMP)
-        c.drawRoundRect(i, i, w - i, h - i, r, r, p)
+        val rect = RectF(i, i, w - i, h - i)
+        if (on) {
+            // Rich colour with a soft light falling from the top-left corner.
+            val cols = colors()
+            p.shader = LinearGradient(0f, rect.top, 0f, rect.bottom, cols[0], cols[1], Shader.TileMode.CLAMP)
+            c.drawRoundRect(rect, r, r, p)
+            p.shader = android.graphics.RadialGradient(rect.left + rect.width() * 0.2f, rect.top, rect.width() * 1.1f,
+                0x40FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+            c.drawRoundRect(rect, r, r, p)
+        } else {
+            // Frosted glass, like the rest of the home screen.
+            p.shader = LinearGradient(0f, rect.top, 0f, rect.bottom, 0x40FFFFFF, 0x26FFFFFF, Shader.TileMode.CLAMP)
+            c.drawRoundRect(rect, r, r, p)
+        }
         p.shader = null
-        drawGloss(c, this, i, w, h, r)
-        // Hairline edge so it reads as glass against any wallpaper.
-        p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d; p.color = if (on) 0x40FFFFFF else 0x24FFFFFF
-        c.drawRoundRect(i + 0.5f * d, i + 0.5f * d, w - i - 0.5f * d, h - i - 0.5f * d, r, r, p)
-        p.style = Paint.Style.FILL
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d
+        p.shader = LinearGradient(0f, rect.top, 0f, rect.bottom, 0x59FFFFFF, 0x14FFFFFF, Shader.TileMode.CLAMP)
+        c.drawRoundRect(rect.left + 0.5f * d, rect.top + 0.5f * d, rect.right - 0.5f * d, rect.bottom - 0.5f * d, r, r, p)
+        p.shader = null; p.style = Paint.Style.FILL
         if (h > w * 1.15f) drawTall(c, w, h, d, on) else drawWide(c, w, h, d, on)
     }
 
     private fun drawIcon(c: Canvas, cx: Float, cy: Float, ib: Float, on: Boolean) {
-        p.color = if (on) Color.WHITE else 0x1FFFFFFF
-        if (on) p.setShadowLayer(6f * resources.displayMetrics.density, 0f, 2f * resources.displayMetrics.density, 0x33000000)
+        val d = resources.displayMetrics.density
+        if (on) {
+            p.setShadowLayer(8 * d, 0f, 3 * d, 0x33000000)
+            p.color = Color.WHITE
+        } else p.color = 0x2EFFFFFF
         c.drawCircle(cx, cy, ib / 2, p)
         p.clearShadowLayer()
-        val s = (ib * 0.52f).toInt()
-        icon?.setTint(if (on) colors()[1] else 0xFF9AA2AE.toInt())
+        val s = (ib * 0.5f).toInt()
+        icon?.setTint(if (on) colors()[1] else Color.WHITE)
         icon?.setBounds((cx - s / 2).toInt(), (cy - s / 2).toInt(), (cx + s / 2).toInt(), (cy + s / 2).toInt())
         icon?.draw(c)
     }
@@ -122,24 +135,26 @@ abstract class StatusTile(ctx: Context, private val iconRes: Int, private val ti
 
     /** Tall tile: icon up top, title and status (wrapping) along the bottom. */
     private fun drawTall(c: Canvas, w: Float, h: Float, d: Float, on: Boolean) {
-        val pad = min(16 * d, w * 0.13f)
-        val ib = min(w * 0.42f, 46 * d)
+        val pad = (w * 0.12f).coerceIn(12 * d, 18 * d)
+        val ib = (w * 0.38f).coerceIn(34 * d, 48 * d)
         drawIcon(c, pad + ib / 2, pad + ib / 2, ib, on)
-        drawCorner(c, w - pad, pad + 4 * d, d, on)
+        drawCorner(c, w - pad, pad + ib / 2 - 7 * d, d, on)
         val tw = w - pad * 2
         p.textAlign = Paint.Align.LEFT
-        p.typeface = Typeface.DEFAULT; p.textSize = min(13 * d, w * 0.11f)
-        val lines = wrap(status(), tw, 3)
-        val lineH = p.textSize * 1.25f
+        val statusSize = (w * 0.105f).coerceIn(11.5f * d, 13.5f * d)
+        p.typeface = Typeface.DEFAULT; p.textSize = statusSize
+        val lines = wrap(status(), tw, 2)
+        val lineH = statusSize * 1.28f
         var y = h - pad - (lines.size - 1) * lineH
         val statusTop = y
-        p.color = if (on) 0xE6FFFFFF.toInt() else 0x99B8BEC8.toInt()
+        p.color = if (on) 0xD9FFFFFF.toInt() else 0xA6FFFFFF.toInt()
         lines.forEach { c.drawText(it, pad, y, p); y += lineH }
-        p.typeface = Typeface.DEFAULT_BOLD; p.textSize = min(17 * d, w * 0.15f)
-        p.color = if (on) Color.WHITE else 0xFFB8BEC8.toInt()
+        p.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD); p.textSize = (w * 0.13f).coerceIn(14 * d, 17 * d)
+        p.color = Color.WHITE
         var t = title
         while (t.length > 2 && p.measureText(t) > tw) t = t.dropLast(1)
-        c.drawText(t, pad, statusTop - lineH - 2 * d, p)
+        c.drawText(t, pad, statusTop - lineH - 1 * d, p)
+        p.typeface = Typeface.DEFAULT
     }
 
     /** Wide tile: icon on the left, title and status beside it. */
@@ -153,10 +168,10 @@ abstract class StatusTile(ctx: Context, private val iconRes: Int, private val ti
         val maxW = w - tx - pad - (if (bars() >= 0 || corner() != null) 26 * d else 0f)
         p.textAlign = Paint.Align.LEFT
         p.typeface = Typeface.DEFAULT_BOLD; p.textSize = min(16 * d, h * 0.2f)
-        p.color = if (on) Color.WHITE else 0xFFB8BEC8.toInt()
+        p.color = Color.WHITE
         c.drawText(title, tx, cy - 3 * d, p)
         p.typeface = Typeface.DEFAULT; p.textSize = min(13 * d, h * 0.17f)
-        p.color = if (on) 0xE6FFFFFF.toInt() else 0x99B8BEC8.toInt()
+        p.color = if (on) 0xD9FFFFFF.toInt() else 0xA6FFFFFF.toInt()
         c.drawText(wrap(status(), maxW, 1).firstOrNull() ?: "", tx, cy + p.textSize + 1 * d, p)
     }
 
@@ -195,10 +210,12 @@ class WifiTile(ctx: Context) : StatusTile(ctx, R.drawable.ic_wifi, "Wi‑Fi") {
         override fun onLost(n: Network) { main.post { connected = false; ssid = null; invalidate() } }
     }
 
-    override fun active() = connected
+    override fun active() = connected || try {
+        cm?.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    } catch (e: Exception) { false }
     override fun colors() = intArrayOf(0xFF34C77B.toInt(), 0xFF178A52.toInt())
     override fun status() = when {
-        connected -> ssid ?: if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) "Connected · allow location to see the name" else "Connected"
+        active() -> ssid ?: if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) "Connected · allow location to see the name" else "Connected"
         wm?.isWifiEnabled == false -> "Off"
         else -> "Not connected"
     }
