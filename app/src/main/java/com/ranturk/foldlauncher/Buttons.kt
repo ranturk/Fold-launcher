@@ -557,28 +557,113 @@ class TileBadge(private val view: View, private val keys: () -> List<String>) {
     }
 }
 
+/** Fill colours for slider pills (stored in the item's style). */
+object PillColors {
+    val names = listOf("White", "Amber", "Sky", "Mint", "Rose", "Violet", "Coral")
+    fun color(name: String?): Int = when (name) {
+        "Amber" -> 0xFFF2B451.toInt(); "Sky" -> 0xFF5AB4FF.toInt(); "Mint" -> 0xFF3DD6A0.toInt()
+        "Rose" -> 0xFFF78CA0.toInt(); "Violet" -> 0xFF8E7CF0.toInt(); "Coral" -> 0xFFFF7A59.toInt()
+        else -> 0xFFF5F6F8.toInt()
+    }
+}
+
 /**
- * Screen brightness as a pill: the fill shows the level; slide along it to change, tap to switch
- * auto-brightness on/off. Vertical when tall, horizontal when wide. Needs "Modify system settings".
+ * Base for slider pills (brightness, volume): frosted pill, coloured fill showing the level, icon and
+ * percentage. Slide along it to change; tap for the quick action. Vertical when tall, horizontal when wide.
  */
-class BrightnessPill(ctx: Context) : View(ctx) {
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val sun = ctx.getDrawable(R.drawable.ic_sun)?.mutate()
-    private var level = read()
-    private var auto = readAuto()
+abstract class SliderPill(ctx: Context, colorName: String?) : View(ctx) {
+    protected val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fill = PillColors.color(colorName)
+    private val darkInk = Color.luminance(fill) > 0.45f
+    protected var level = 0.5f
     private var downX = 0f
     private var downY = 0f
-    private var sliding = false
+    protected var sliding = false
     private val slop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
     private val vertical get() = height > width
 
+    abstract fun icon(): Drawable?
+    abstract fun badgeText(): String?
+    abstract fun canChange(): Boolean
+    abstract fun change(v: Float)
+    abstract fun tap()
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat()
+        val i = dp(3).toFloat()
+        val r = min(w, h) / 2f - i
+        p.color = 0x47E8ECF2
+        c.drawRoundRect(i, i, w - i, h - i, r, r, p)
+        c.save()
+        if (vertical) c.clipRect(i, i + (h - 2 * i) * (1 - level), w - i, h - i)
+        else c.clipRect(i, i, i + (w - 2 * i) * level, h - i)
+        p.color = fill
+        c.drawRoundRect(i, i, w - i, h - i, r, r, p)
+        c.restore()
+        val m = min(w, h)
+        val ink = if (darkInk) 0xFF2A2D33.toInt() else Color.WHITE
+        // Icon at the bottom (vertical) or left (horizontal); it sits on the fill unless the level is very low.
+        val s = (m * 0.38f).toInt()
+        val icx = if (vertical) w / 2 else m / 2
+        val icy = if (vertical) h - m / 2 else h / 2
+        val iconOnFill = if (vertical) level > (m / h) * 0.8f else level > (m / w) * 0.8f
+        icon()?.let {
+            it.setTint(if (iconOnFill) ink else Color.WHITE)
+            it.setBounds((icx - s / 2).toInt(), (icy - s / 2).toInt(), (icx + s / 2).toInt(), (icy + s / 2).toInt())
+            it.draw(c)
+        }
+        // Percentage at the top (vertical) or right (horizontal).
+        val pct = badgeText() ?: "${(level * 100).toInt()}%"
+        p.textAlign = Paint.Align.CENTER
+        p.typeface = android.graphics.Typeface.DEFAULT_BOLD
+        p.textSize = min(m * 0.24f, dp(15).toFloat())
+        val tx = if (vertical) w / 2 else w - m * 0.62f
+        val ty = if (vertical) m * 0.55f else h / 2 - (p.descent() + p.ascent()) / 2
+        val textOnFill = if (vertical) level > 1f - (m * 0.6f / h) else level > 1f - (m * 0.9f / w)
+        p.color = if (textOnFill) ink else Color.WHITE
+        c.drawText(pct, tx, ty, p)
+        p.typeface = android.graphics.Typeface.DEFAULT
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; sliding = false; return true }
+            MotionEvent.ACTION_MOVE -> {
+                val d = if (vertical) kotlin.math.abs(e.y - downY) else kotlin.math.abs(e.x - downX)
+                if (!sliding && d > slop) {
+                    if (!canChange()) return true
+                    sliding = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                if (sliding) {
+                    level = if (vertical) (1f - e.y / height).coerceIn(0f, 1f) else (e.x / width).coerceIn(0f, 1f)
+                    change(level)
+                    invalidate()
+                }
+            }
+            MotionEvent.ACTION_UP -> if (sliding) {
+                performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                sliding = false
+            } else if (e.eventTime - e.downTime < 400) {
+                performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+                tap()
+                invalidate()
+            }
+        }
+        return true
+    }
+}
+
+/** Screen brightness. Tap toggles auto-brightness. Needs "Modify system settings". */
+class BrightnessPill(ctx: Context, colorName: String? = null) : SliderPill(ctx, colorName) {
+    private val sun = ctx.getDrawable(R.drawable.ic_sun)?.mutate()
+    private var auto = readAuto()
+    private val cr = ctx.contentResolver
+
     private fun canWrite() = android.provider.Settings.System.canWrite(context)
-
     private fun read(): Float = try {
-        val b = android.provider.Settings.System.getInt(context.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS)
-        kotlin.math.sqrt(b / 255f).coerceIn(0f, 1f)
+        kotlin.math.sqrt(android.provider.Settings.System.getInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS) / 255f).coerceIn(0f, 1f)
     } catch (e: Exception) { 0.5f }
-
     private fun readAuto() = try {
         android.provider.Settings.System.getInt(context.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE) ==
             android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
@@ -593,86 +678,75 @@ class BrightnessPill(ctx: Context) : View(ctx) {
         }
     }
 
-    private fun write(v: Float) {
-        if (!canWrite()) return
-        val cr = context.contentResolver
-        // Sliding takes you out of auto so the level sticks; a gentle curve gives finer control when dim.
+    override fun icon() = sun
+    override fun badgeText() = if (auto) "AUTO" else null
+    override fun canChange(): Boolean = canWrite().also { if (!it) askPermission() }
+    override fun change(v: Float) {
         if (auto) {
-            android.provider.Settings.System.putInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE,
-                android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+            android.provider.Settings.System.putInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
             auto = false
         }
+        // A gentle curve gives finer control when dim.
         android.provider.Settings.System.putInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS, (v * v * 254 + 1).toInt())
     }
-
-    override fun onDraw(c: Canvas) {
-        val w = width.toFloat(); val h = height.toFloat()
-        val i = dp(3).toFloat()
-        val r = min(w, h) / 2f - i
-        p.color = 0x47E8ECF2
-        c.drawRoundRect(i, i, w - i, h - i, r, r, p)
-        c.save()
-        if (vertical) c.clipRect(i, i + (h - 2 * i) * (1 - level), w - i, h - i)
-        else c.clipRect(i, i, i + (w - 2 * i) * level, h - i)
-        p.color = 0xFFF5F6F8.toInt()
-        c.drawRoundRect(i, i, w - i, h - i, r, r, p)
-        c.restore()
-        val s = (min(w, h) * 0.42f).toInt()
-        val cx = (w / 2).toInt()
-        val cy = if (vertical) (h - min(w, h) / 2f).toInt() else (h / 2).toInt()
-        val ix = if (vertical) cx else (min(w, h) / 2f).toInt()
-        sun?.setTint(if ((vertical && level > 0.15f) || (!vertical && level > 0.2f)) 0xFF2A2D33.toInt() else Color.WHITE)
-        sun?.setBounds(ix - s / 2, cy - s / 2, ix + s / 2, cy + s / 2)
-        sun?.draw(c)
-        if (auto) {
-            p.color = if (level > 0.85f) 0xFF2A2D33.toInt() else Color.WHITE
-            p.textAlign = Paint.Align.CENTER
-            p.textSize = dp(11).toFloat()
-            p.typeface = android.graphics.Typeface.DEFAULT_BOLD
-            if (vertical) c.drawText("AUTO", w / 2, min(w, h) * 0.55f, p)
-            else c.drawText("AUTO", w - min(w, h) * 0.8f, h / 2 - (p.descent() + p.ascent()) / 2, p)
-        }
-    }
-
-    override fun onTouchEvent(e: MotionEvent): Boolean {
-        when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; sliding = false; return true }
-            MotionEvent.ACTION_MOVE -> {
-                val d = if (vertical) kotlin.math.abs(e.y - downY) else kotlin.math.abs(e.x - downX)
-                if (!sliding && d > slop) {
-                    if (!canWrite()) { askPermission(); return true }
-                    sliding = true
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                }
-                if (sliding) {
-                    level = if (vertical) (1f - e.y / height).coerceIn(0.02f, 1f) else (e.x / width).coerceIn(0.02f, 1f)
-                    write(level)
-                    invalidate()
-                }
-            }
-            MotionEvent.ACTION_UP -> if (!sliding && e.eventTime - e.downTime < 400) {
-                if (!canWrite()) { askPermission(); return true }
-                auto = !auto
-                android.provider.Settings.System.putInt(context.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE,
-                    if (auto) android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC else android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
-                performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
-                invalidate()
-            }
-        }
-        return true
+    override fun tap() {
+        if (!canWrite()) { askPermission(); return }
+        auto = !auto
+        android.provider.Settings.System.putInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE,
+            if (auto) android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC else android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
     }
 
     private val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
-        override fun onChange(selfChange: Boolean) {
-            if (!sliding) { level = read(); auto = readAuto(); invalidate() }
-        }
+        override fun onChange(selfChange: Boolean) { if (!sliding) { level = read(); auto = readAuto(); invalidate() } }
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        context.contentResolver.registerContentObserver(android.provider.Settings.System.getUriFor(android.provider.Settings.System.SCREEN_BRIGHTNESS), false, observer)
-        context.contentResolver.registerContentObserver(android.provider.Settings.System.getUriFor(android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE), false, observer)
+        cr.registerContentObserver(android.provider.Settings.System.getUriFor(android.provider.Settings.System.SCREEN_BRIGHTNESS), false, observer)
+        cr.registerContentObserver(android.provider.Settings.System.getUriFor(android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE), false, observer)
         level = read(); auto = readAuto()
+    }
+
+    override fun onDetachedFromWindow() {
+        cr.unregisterContentObserver(observer)
+        super.onDetachedFromWindow()
+    }
+}
+
+/** Media volume. Tap mutes / unmutes. */
+class VolumePill(ctx: Context, colorName: String? = null) : SliderPill(ctx, colorName) {
+    private val am = ctx.getSystemService(android.media.AudioManager::class.java)
+    private val stream = android.media.AudioManager.STREAM_MUSIC
+    private val onIcon = ctx.getDrawable(R.drawable.ic_volume)?.mutate()
+    private val offIcon = ctx.getDrawable(R.drawable.ic_volume_off)?.mutate()
+    private fun muted() = am?.isStreamMute(stream) == true || (am?.getStreamVolume(stream) ?: 0) == 0
+    private fun read(): Float {
+        val max = am?.getStreamMaxVolume(stream) ?: 1
+        return (am?.getStreamVolume(stream) ?: 0).toFloat() / max.coerceAtLeast(1)
+    }
+
+    override fun icon() = if (muted()) offIcon else onIcon
+    override fun badgeText() = if (am?.isStreamMute(stream) == true) "MUTE" else null
+    override fun canChange() = true
+    override fun change(v: Float) {
+        val max = am?.getStreamMaxVolume(stream) ?: return
+        am.setStreamVolume(stream, (v * max).roundToIntSafe(), 0)
+    }
+    override fun tap() {
+        am?.adjustStreamVolume(stream, android.media.AudioManager.ADJUST_TOGGLE_MUTE, 0)
+        post { level = read(); invalidate() }
+    }
+
+    private fun Float.roundToIntSafe() = kotlin.math.round(this).toInt()
+
+    private val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) { if (!sliding) { level = read(); invalidate() } }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        context.contentResolver.registerContentObserver(android.provider.Settings.System.CONTENT_URI, true, observer)
+        level = read()
     }
 
     override fun onDetachedFromWindow() {

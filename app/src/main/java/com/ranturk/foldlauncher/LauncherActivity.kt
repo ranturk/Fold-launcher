@@ -785,7 +785,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 tile
             }
             Item.HAHOME -> HaHomeTile(this).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
-            Item.BRIGHT -> BrightnessPill(this).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
+            Item.VOLUME -> VolumePill(this, item.style).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
+            Item.BRIGHT -> BrightnessPill(this, item.style).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
             Item.HALIGHTS -> HaLightsCard(this).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
             Item.LOGO -> {
                 val key = item.key ?: return null
@@ -1023,6 +1024,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             opt("Home Assistant (tap to open)") { place(Item(Item.HAHOME), 1, 1) },
             opt("Home Assistant lights") { place(Item(Item.HALIGHTS), wide, 3) },
             opt("Brightness slider") { place(Item(Item.BRIGHT), 1, 3) },
+            opt("Volume slider") { place(Item(Item.VOLUME), 1, 3) },
             opt("Folder card…") { folderCardWizard(null) { item -> place(item, 2, 2) } },
             opt("App logo tile…") { pickApp { k -> place(Item(Item.LOGO, key = k), 1, 1) } },
             opt("App or shortcut button…") {
@@ -2095,6 +2097,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                                 sel.type in Item.CARDS -> styleMenu(sel)
                                 sel.type == Item.FOLDER && sel.style?.startsWith("card|") == true ->
                                     folderCardWizard(sel) { saveAndRefresh() }
+                                sel.type == Item.BRIGHT || sel.type == Item.VOLUME ->
+                                    menu("Slider colour", PillColors.names.map { n -> opt(n) { sel.style = n; saveAndRefresh() } })
                                 sel.type == Item.LIVE -> menu("Bubble colour", listOf(
                                     opt("App colour") { sel.style = null; saveAndRefresh() },
                                     opt("Changes with status (e.g. VPN location)") { sel.style = "status"; saveAndRefresh() },
