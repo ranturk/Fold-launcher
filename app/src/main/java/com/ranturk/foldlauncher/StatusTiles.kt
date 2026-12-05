@@ -716,12 +716,198 @@ class CleanFace(
             }
         }
         p.clearShadowLayer()
+        drawPreview(c, d)
+    }
+
+    // ---------------------------------------------------------------- Notification preview
+    private var preview: String? = null          // app key being previewed
+    private var previewOld: String? = null       // the one sliding out
+    private var slideDir = 1f
+    private var slideT = 1f
+    private var showT = 0f
+    private var pointerX = 0f
+    private var pointerFrom = 0f
+    private var pressedApp: String? = null
+    private var downX = 0f; private var downY = 0f
+    private var slideAnim: android.animation.ValueAnimator? = null
+    private val showPreviewRunnable = Runnable { pressedApp?.let { openPreview(it) } }
+
+    private fun iconCenter(k: String) = appHits.firstOrNull { it.second == k }?.first?.centerX() ?: width / 2f
+
+    private fun openPreview(k: String) {
+        parent?.requestDisallowInterceptTouchEvent(true)
+        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        preview = k; previewOld = null; slideT = 1f; pointerX = iconCenter(k); pointerFrom = pointerX
+        android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 260; interpolator = android.view.animation.DecelerateInterpolator(2f)
+            addUpdateListener { showT = it.animatedValue as Float; invalidate() }
+            start()
+        }
+    }
+
+    private fun switchPreview(k: String) {
+        val cur = preview ?: return
+        if (k == cur) return
+        val order = appHits.map { it.second }
+        slideDir = if (order.indexOf(k) > order.indexOf(cur)) 1f else -1f
+        previewOld = cur; preview = k
+        pointerFrom = pointerX
+        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+        slideAnim?.cancel()
+        slideAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 280; interpolator = android.view.animation.DecelerateInterpolator(1.6f)
+            addUpdateListener {
+                slideT = it.animatedValue as Float
+                pointerX = pointerFrom + (iconCenter(k) - pointerFrom) * slideT
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    private fun closePreview() {
+        if (preview == null) return
+        android.animation.ValueAnimator.ofFloat(showT, 0f).apply {
+            duration = 180
+            addUpdateListener { showT = it.animatedValue as Float; invalidate() }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: android.animation.Animator) { preview = null; previewOld = null; invalidate() }
+            })
+            start()
+        }
+    }
+
+    /** The app whose icon is nearest the finger along the row. */
+    private fun nearestApp(x: Float) = appHits.minByOrNull { kotlin.math.abs(it.first.centerX() - x) }?.second
+
+    private fun ago(t: Long): String {
+        val m = (System.currentTimeMillis() - t) / 60_000
+        return when { m < 1 -> "now"; m < 60 -> "${m}m"; m < 1440 -> "${m / 60}h"; else -> "${m / 1440}d" }
+    }
+
+    /** Draws one app's notifications into [box], shifted by [dx] and faded by [alpha]. */
+    private fun drawNotes(c: Canvas, k: String, box: RectF, dx: Float, alpha: Float, d: Float) {
+        if (alpha <= 0f) return
+        val a = (alpha * 255).toInt()
+        val pad = 18 * d
+        val pkg = k.substringBefore('/')
+        val notes = NotifStore.byPkg[pkg].orEmpty()
+        c.save(); c.clipRect(box); c.translate(dx, 0f)
+        val ic = 26 * d
+        repo.icon(k)?.let { it.alpha = a; it.setBounds((box.left + pad).toInt(), (box.top + pad).toInt(), (box.left + pad + ic).toInt(), (box.top + pad + ic).toInt()); it.draw(c); it.alpha = 255 }
+        p.textAlign = Paint.Align.LEFT; p.typeface = medium; p.textSize = 14 * d
+        p.color = Color.WHITE; p.alpha = a
+        val label = repo.apps[k]?.label ?: ""
+        c.drawText(label, box.left + pad + ic + 10 * d, box.top + pad + ic / 2 - (p.descent() + p.ascent()) / 2, p)
+        val n = notes.size
+        if (n > 1) {
+            p.typeface = light; p.textSize = 12.5f * d; p.color = 0xB3FFFFFF.toInt(); p.alpha = (a * 0.7f).toInt(); p.textAlign = Paint.Align.RIGHT
+            c.drawText("$n notifications", box.right - pad, box.top + pad + ic / 2 - (p.descent() + p.ascent()) / 2, p)
+        }
+        var y = box.top + pad + ic + 14 * d
+        val tw = box.width() - pad * 2
+        if (notes.isEmpty()) {
+            p.textAlign = Paint.Align.LEFT; p.typeface = light; p.textSize = 15 * d; p.color = Color.WHITE; p.alpha = (a * 0.8f).toInt()
+            c.drawText("Open the app to see what's new", box.left + pad, y + 16 * d, p)
+        }
+        notes.take(3).forEachIndexed { i, note ->
+            if (y + 40 * d > box.bottom - pad * 0.6f) return@forEachIndexed
+            if (i > 0) { p.color = Color.WHITE; p.alpha = (a * 0.12f).toInt(); c.drawRect(box.left + pad, y - 7 * d, box.right - pad, y - 6 * d, p) }
+            p.textAlign = Paint.Align.LEFT; p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 15 * d; p.color = Color.WHITE; p.alpha = a
+            var t = note.title.ifBlank { label }
+            val timeW = run { p.textSize = 12 * d; val w = p.measureText(ago(note.time)); p.textSize = 15 * d; w }
+            while (t.length > 2 && p.measureText(t) > tw - timeW - 10 * d) t = t.dropLast(2) + "…"
+            c.drawText(t, box.left + pad, y + 14 * d, p)
+            p.typeface = light; p.textSize = 12 * d; p.alpha = (a * 0.6f).toInt(); p.textAlign = Paint.Align.RIGHT
+            c.drawText(ago(note.time), box.right - pad, y + 14 * d, p)
+            p.textAlign = Paint.Align.LEFT; p.textSize = 14 * d; p.alpha = (a * 0.85f).toInt()
+            val lines = wrapText(note.text, tw, if (notes.size == 1) 4 else 2)
+            lines.forEachIndexed { li, l -> c.drawText(l, box.left + pad, y + 34 * d + li * 19 * d, p) }
+            y += 34 * d + lines.size * 19 * d + 12 * d
+        }
+        c.restore()
+        p.alpha = 255
+    }
+
+    private fun wrapText(text: String, width: Float, max: Int): List<String> {
+        val out = ArrayList<String>()
+        var rest = text.replace('\n', ' ').trim()
+        while (rest.isNotEmpty() && out.size < max) {
+            var n = p.breakText(rest, true, width, null).coerceAtLeast(1)
+            if (n < rest.length) { val sp = rest.lastIndexOf(' ', n); if (sp > 0) n = sp + 1 }
+            var line = rest.substring(0, n).trim(); rest = rest.substring(n).trimStart()
+            if (out.size == max - 1 && rest.isNotEmpty()) { while (line.length > 1 && p.measureText("$line…") > width) line = line.dropLast(1); line += "…"; rest = "" }
+            out += line
+        }
+        return out
+    }
+
+    /** Called at the end of onDraw: the floating preview above the notifications row. */
+    private fun drawPreview(c: Canvas, d: Float) {
+        val k = preview ?: return
+        if (showT <= 0f) return
+        val row = appHits.firstOrNull()?.first ?: return
+        val cw = min(width - 32 * d, 560 * d)
+        val left = (width - cw) / 2
+        val ph = 250 * d
+        val bottom = row.top - 26 * d
+        val box = RectF(left, bottom - ph, left + cw, bottom)
+        c.save()
+        val sc = 0.94f + 0.06f * showT
+        c.scale(sc, sc, pointerX, bottom)
+        c.translate(0f, (1 - showT) * 14 * d)
+        // Dim everything else a little so the preview reads clearly.
+        p.shader = null
+        p.color = Color.BLACK; p.alpha = (90 * showT).toInt()
+        c.drawRect(0f, 0f, width.toFloat(), row.top - 10 * d, p)
+        p.alpha = 255
+        // Card
+        p.setShadowLayer(22 * d, 0f, 8 * d, (0x66 * showT).toInt() shl 24)
+        p.color = 0xE61A1C24.toInt(); p.alpha = (0xE6 * showT).toInt()
+        val rr = 26 * d
+        c.drawRoundRect(box, rr, rr, p)
+        p.clearShadowLayer()
+        // Pointer down to the icon
+        val path = android.graphics.Path().apply {
+            val px = pointerX.coerceIn(box.left + rr + 10 * d, box.right - rr - 10 * d)
+            moveTo(px - 11 * d, box.bottom - 1); lineTo(px, box.bottom + 11 * d); lineTo(px + 11 * d, box.bottom - 1); close()
+        }
+        c.drawPath(path, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d; p.color = 0x33FFFFFF; p.alpha = (0x33 * showT).toInt()
+        c.drawRoundRect(box, rr, rr, p)
+        p.style = Paint.Style.FILL; p.alpha = 255
+        val shift = 60 * d
+        previewOld?.let { if (slideT < 1f) drawNotes(c, it, box, -slideDir * shift * slideT, (1 - slideT) * showT, d) }
+        drawNotes(c, k, box, slideDir * shift * (1 - slideT), (if (previewOld != null) slideT else 1f) * showT, d)
+        c.restore()
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val app = appHits.firstOrNull { it.first.contains(e.x, e.y) }?.second
         val card = cards.lastOrNull { it.first.contains(e.x, e.y) }?.second
-        if (e.actionMasked == MotionEvent.ACTION_DOWN && app == null && card == null) return false
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (app == null && card == null) return false
+                pressedApp = app; downX = e.x; downY = e.y
+                if (app != null) postDelayed(showPreviewRunnable, 220)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val pa = pressedApp ?: return true
+                val slop = 10 * resources.displayMetrics.density
+                if (preview == null && kotlin.math.hypot(e.x - downX, e.y - downY) > slop) {
+                    removeCallbacks(showPreviewRunnable); openPreview(pa)
+                }
+                if (preview != null) nearestApp(e.x)?.let { switchPreview(it) }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> { removeCallbacks(showPreviewRunnable); pressedApp = null; closePreview(); return true }
+            MotionEvent.ACTION_UP -> {
+                removeCallbacks(showPreviewRunnable)
+                pressedApp = null
+                if (preview != null) { closePreview(); return true }
+            }
+        }
         if (e.actionMasked == MotionEvent.ACTION_UP && e.eventTime - e.downTime < 400) {
             // Double tap anywhere brings the widgets back; a single tap waits a beat before acting.
             if (pendingTap != null && e.eventTime - lastUp < 320) {

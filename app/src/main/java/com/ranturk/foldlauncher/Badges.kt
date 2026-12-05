@@ -41,6 +41,14 @@ object Badges {
     }
 }
 
+/** Every app's current notifications (newest first), for previews on the clean screen. */
+object NotifStore {
+    class Note(val title: String, val text: String, val time: Long, val content: android.app.PendingIntent?, val key: String)
+    @Volatile var byPkg: Map<String, List<Note>> = emptyMap()
+        private set
+    fun update(m: Map<String, List<Note>>) { byPkg = m }
+}
+
 /** Recent email notifications (from any mail app), for the Inbox widget. */
 /** The latest notification each app is showing, for live app bubbles (e.g. a VPN's "Connected to Seattle"). */
 object LiveStore {
@@ -198,5 +206,20 @@ class BadgeService : NotificationListenerService() {
             live[pkg] = LiveStore.Live(title, text, n.color, n.contentIntent, acts)
         }
         main.post { LiveStore.update(live) }
+        val notes = HashMap<String, MutableList<NotifStore.Note>>()
+        for (sbn in list) {
+            val n = sbn.notification
+            if (sbn.isOngoing || (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) continue
+            val ex = n.extras
+            val title = (ex.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE) ?: ex.getCharSequence(Notification.EXTRA_TITLE))?.toString() ?: ""
+            // Messaging apps: the newest message in the thread.
+            @Suppress("DEPRECATION") val msgs = ex.getParcelableArray(Notification.EXTRA_MESSAGES)
+            val lastMsg = msgs?.lastOrNull()?.let { (it as? android.os.Bundle)?.getCharSequence("text")?.toString() }
+            val text = lastMsg ?: (ex.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString() ?: ""
+            if (title.isBlank() && text.isBlank()) continue
+            notes.getOrPut(sbn.packageName) { ArrayList() } += NotifStore.Note(title, text, sbn.postTime, n.contentIntent, sbn.key)
+        }
+        val sorted = notes.mapValues { (_, v) -> v.sortedByDescending { it.time } }
+        main.post { NotifStore.update(sorted) }
     }
 }
