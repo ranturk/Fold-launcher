@@ -60,7 +60,7 @@ object LiveStore {
 }
 
 object MailStore {
-    class Mail(val pkg: String, val sender: String, val subject: String, val time: Long, val intent: android.app.PendingIntent?)
+    class Mail(val pkg: String, val sender: String, val subject: String, val time: Long, val intent: android.app.PendingIntent?, val account: String = "")
 
     private val MAIL_APPS = setOf(
         "com.google.android.gm", "com.microsoft.office.outlook", "com.samsung.android.email.provider",
@@ -116,7 +116,8 @@ class BadgeService : NotificationListenerService() {
             if (!summary) {
                 val sender = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: continue
                 val subject = (ex.getCharSequence(Notification.EXTRA_TEXT) ?: ex.getCharSequence(Notification.EXTRA_BIG_TEXT))?.toString() ?: ""
-                mails.add(MailStore.Mail(sbn.packageName, sender, subject, sbn.postTime, n.contentIntent))
+                val acct = (ex.getCharSequence(Notification.EXTRA_SUB_TEXT) ?: ex.getCharSequence(Notification.EXTRA_SUMMARY_TEXT))?.toString() ?: ""
+                mails.add(MailStore.Mail(sbn.packageName, sender, subject, sbn.postTime, n.contentIntent, acct))
                 withChildren.add(sbn.packageName)
             }
         }
@@ -127,7 +128,8 @@ class BadgeService : NotificationListenerService() {
             n.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.forEach { line ->
                 val t = line.toString()
                 val sender = t.substringBefore("  ").ifBlank { t.substringBefore(" ") }
-                mails.add(MailStore.Mail(sbn.packageName, sender, t.removePrefix(sender).trim(), sbn.postTime, n.contentIntent))
+                val acct = (n.extras.getCharSequence(Notification.EXTRA_SUB_TEXT) ?: n.extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT))?.toString() ?: ""
+                mails.add(MailStore.Mail(sbn.packageName, sender, t.removePrefix(sender).trim(), sbn.postTime, n.contentIntent, acct))
             }
         }
         main.post { MailStore.update(mails) }

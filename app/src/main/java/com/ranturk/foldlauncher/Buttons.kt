@@ -113,7 +113,10 @@ class FlashlightButton(ctx: Context) : ToggleBubble(ctx, ctx.getDrawable(R.drawa
  * Square email card for one mail app (Outlook by default): the newest unread emails take turns,
  * gently sliding and fading every few seconds; unread count in the bottom right.
  */
-class MailCard(ctx: Context, private val repo: AppRepository, private val pkg: String) : FrameLayout(ctx) {
+class MailCard(
+    ctx: Context, private val repo: AppRepository, private val pkg: String,
+    private val style: String? = null, private val account: String? = null, private val label: String? = null,
+) : FrameLayout(ctx) {
     private val main = Handler(Looper.getMainLooper())
     private val pages = arrayOf(page(), page())
     private var front = 0
@@ -121,6 +124,8 @@ class MailCard(ctx: Context, private val repo: AppRepository, private val pkg: S
     private val count = TextView(ctx)
     private val appKey = repo.apps.keys.firstOrNull { it.startsWith("$pkg/") }
     private val base = vividColor(appKey?.let { repo.icon(it) })
+    /** Fixed looks: Gmail red / personal green with black text. */
+    private val fixedBg: Int? = when (style) { "red" -> 0xFFE5534B.toInt(); "green" -> 0xFF5DBB63.toInt(); else -> null }
     private val listener: () -> Unit = { main.post { show(false) } }
     private val cycle = object : Runnable {
         override fun run() {
@@ -129,7 +134,7 @@ class MailCard(ctx: Context, private val repo: AppRepository, private val pkg: S
         }
     }
 
-    private fun mails() = MailStore.mails.filter { it.pkg == pkg }.take(5)
+    private fun mails() = MailStore.mails.filter { it.pkg == pkg && (account.isNullOrBlank() || it.account.contains(account, true)) }.take(5)
 
     private fun page() = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -142,7 +147,7 @@ class MailCard(ctx: Context, private val repo: AppRepository, private val pkg: S
             (Color.green(base) + (255 - Color.green(base)) * 0.62f).toInt(),
             (Color.blue(base) + (255 - Color.blue(base)) * 0.62f).toInt(),
         )
-        background = InsetDrawable(GradientDrawable().apply { setColor(soft); cornerRadius = dp(28).toFloat() }, dp(3))
+        background = InsetDrawable(GradientDrawable().apply { setColor(fixedBg ?: soft); cornerRadius = dp(28).toFloat() }, dp(3))
         clipToOutline = true
         pages.forEach { addView(it, LayoutParams(-1, -1)) }
         val bottom = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -154,7 +159,7 @@ class MailCard(ctx: Context, private val repo: AppRepository, private val pkg: S
         }
         bottom.addView(ic, LinearLayout.LayoutParams(dp(30), dp(30)))
         bottom.addView(TextView(ctx).apply {
-            text = appKey?.let { repo.label(it) } ?: "Mail"; textSize = 13f; setTextColor(darker(0.4f))
+            text = label ?: appKey?.let { repo.label(it) } ?: "Mail"; textSize = 13f; setTextColor(darker(0.4f))
         }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
         count.textSize = 13f
         count.typeface = android.graphics.Typeface.DEFAULT_BOLD
@@ -164,18 +169,17 @@ class MailCard(ctx: Context, private val repo: AppRepository, private val pkg: S
         bottom.addView(count, LinearLayout.LayoutParams(dp(32), dp(32)))
         addView(bottom, LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(16), 0, dp(16), dp(14)) })
         setOnClickListener {
+            performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
             val m = mails().getOrNull(idx)
-            try {
-                if (m?.intent != null) m.intent.send() else appKey?.let { repo.launch(it, this) }
-            } catch (e: Exception) {
-                appKey?.let { repo.launch(it, this) }
-            }
+            if (m?.intent == null || !sendPending(context, m.intent)) appKey?.let { repo.launch(it, this) }
         }
         isLongClickable = true
         show(false)
     }
 
-    private fun darker(f: Float) = Color.rgb((Color.red(base) * f).toInt(), (Color.green(base) * f).toInt(), (Color.blue(base) * f).toInt())
+    private fun darker(f: Float): Int = if (fixedBg != null) {
+        if (f < 0.5f) 0xFF111111.toInt() else 0xFF1A1A1A.toInt()
+    } else Color.rgb((Color.red(base) * f).toInt(), (Color.green(base) * f).toInt(), (Color.blue(base) * f).toInt())
 
     private fun fill(v: LinearLayout, m: MailStore.Mail?) {
         v.removeAllViews()
@@ -288,14 +292,31 @@ class AlarmButton(ctx: Context) : View(ctx) {
             MotionEvent.ACTION_UP -> {
                 animate().scaleX(1f).scaleY(1f).setDuration(160).start()
                 if (e.eventTime - e.downTime < 400) {
-                    try {
-                        context.startActivity(android.content.Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-                    } catch (_: Exception) {
-                    }
+                    performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+                    openAlarms()
                 }
             }
         }
         return true
+    }
+
+    private fun openAlarms() {
+        val show = context.getSystemService(android.app.AlarmManager::class.java)?.nextAlarmClock?.showIntent
+        if (show != null && sendPending(context, show)) return
+        val pm = context.packageManager
+        val intents = listOf(
+            android.content.Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS),
+            pm.getLaunchIntentForPackage("com.sec.android.app.clockpackage"),
+            pm.getLaunchIntentForPackage("com.google.android.deskclock"),
+        )
+        for (i in intents) {
+            if (i == null) continue
+            try {
+                context.startActivity(i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            } catch (_: Exception) {
+            }
+        }
     }
 
     override fun onAttachedToWindow() {
@@ -309,4 +330,18 @@ class AlarmButton(ctx: Context) : View(ctx) {
         removeCallbacks(tick)
         super.onDetachedFromWindow()
     }
+}
+
+/** Fire another app's PendingIntent from the launcher, allowed to open its screen (Android 14+ needs this). */
+fun sendPending(c: Context, pi: android.app.PendingIntent): Boolean = try {
+    if (android.os.Build.VERSION.SDK_INT >= 34) {
+        val o = android.app.ActivityOptions.makeBasic()
+            .setPendingIntentBackgroundActivityStartMode(android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+        pi.send(c, 0, null, null, null, null, o.toBundle())
+    } else {
+        pi.send()
+    }
+    true
+} catch (e: Exception) {
+    false
 }

@@ -593,7 +593,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             Item.FLASH -> FlashlightButton(this).apply {
                 setOnLongClickListener { holdThenEdit(it, item, index); true }
             }
-            Item.MAIL -> MailCard(this, repo, item.key ?: "com.microsoft.office.outlook").apply {
+            Item.MAIL -> MailCard(
+                this, repo, (item.key ?: "com.microsoft.office.outlook").substringBefore('|'),
+                item.style, item.key?.substringAfter('|', "")?.ifBlank { null }, item.title,
+            ).apply {
                 setOnLongClickListener { holdThenEdit(it, item, index); true }
             }
             Item.VPN -> VpnTile(this, repo).apply {
@@ -807,7 +810,23 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             opt("VPN card (wide)") { place(Item(Item.VPN), wide, 1) },
             opt("Flashlight button") { place(Item(Item.FLASH), 1, 2) },
             opt("Alarm button") { place(Item(Item.ALARM), 1, 2) },
-            opt("Email card (Outlook)") { place(Item(Item.MAIL, key = "com.microsoft.office.outlook"), 2, 2) },
+            opt("Email card: Outlook (work)") { place(Item(Item.MAIL, key = "com.microsoft.office.outlook", title = "Work"), 2, 2) },
+            opt("Email card: Gmail (red)") { place(Item(Item.MAIL, key = "com.google.android.gm", title = "Gmail", style = "red"), 2, 2) },
+            opt("Email card: Personal (green)") {
+                val input = EditText(this)
+                input.hint = "Personal address, e.g. you@outlook.com"
+                val frame = FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(input) }
+                AlertDialog.Builder(this)
+                    .setTitle("Personal email card")
+                    .setMessage("Shows emails for this address from the Outlook app. Add your personal account to the Outlook app so its notifications come through.")
+                    .setView(frame)
+                    .setPositiveButton("Add") { _, _ ->
+                        val acct = input.text.toString().trim()
+                        place(Item(Item.MAIL, key = "com.microsoft.office.outlook|$acct", title = "Personal", style = "green"), 2, 2)
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            },
         ))
     }
 
@@ -2491,13 +2510,28 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) })
 
         val w = min(root.width - dp(32), dp(440))
-        scrim.addView(card, FrameLayout.LayoutParams(w, WRAP, Gravity.CENTER))
+        // Open next to the folder you tapped: above it in the lower half (dock), below it up top.
+        val ax = root.lastX
+        val ay = root.lastY
+        scrim.addView(card, FrameLayout.LayoutParams(w, WRAP, Gravity.TOP or Gravity.START))
         root.addView(scrim, FrameLayout.LayoutParams(MATCH, MATCH))
         folderOverlay = scrim
-        card.scaleX = 0.92f
-        card.scaleY = 0.92f
         card.alpha = 0f
-        card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(180).start()
+        card.post {
+            val m = dp(16)
+            val x = (ax - card.width / 2f).coerceIn(m.toFloat(), (root.width - card.width - m).toFloat().coerceAtLeast(m.toFloat()))
+            val gapY = dp(48)
+            val y = if (ay > root.height / 2f) ay - gapY - card.height else ay + gapY
+            val top = max(topInset + m, 0).toFloat()
+            card.x = x
+            card.y = y.coerceIn(top, (root.height - card.height - m).toFloat().coerceAtLeast(top))
+            card.pivotX = (ax - card.x).coerceIn(0f, card.width.toFloat())
+            card.pivotY = (ay - card.y).coerceIn(0f, card.height.toFloat())
+            card.scaleX = 0.6f
+            card.scaleY = 0.6f
+            card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(260)
+                .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)).start()
+        }
     }
 
     private fun closeFolderOverlay() {
