@@ -168,6 +168,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         super.onCreate(savedInstanceState)
         window.setDecorFitsSystemWindows(false)
         profile = Prefs.profile(this)
+        canvasMode = Prefs.bool(this, "canvas_home", true)
         cols = Prefs.gridCols(this)
         rows = Prefs.gridRows(this)
         dockCount = Prefs.dockCount(this)
@@ -288,6 +289,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 Badges.enabled = Prefs.bool(this, "badges", true)
                 Badges.refresh()
             }
+            key == "canvas_home" -> needsRecreate = true
             key == "icon_pack" -> {
                 IconPack.reset()
                 repo.clearIcons()
@@ -416,12 +418,25 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         mediaSheet?.applyInsets(top, bottom)
         (dock.layoutParams as FrameLayout.LayoutParams).height = dockH + bottom
         dock.setPadding(dp(8), 0, dp(8), bottom)
+        if (canvasMode) {
+            // Floating frosted pill holding the dock apps; the widget strip scrolls behind it.
+            dock.setPadding(dp(22), 0, dp(22), bottom + dp(6))
+            dock.background = android.graphics.drawable.InsetDrawable(
+                android.graphics.drawable.GradientDrawable().apply {
+                    setColor(0x47E8ECF2); setStroke(dp(1), 0x33FFFFFF); cornerRadius = dp(999).toFloat()
+                }, dp(12), dp(4), dp(12), bottom + dp(10),
+            )
+        } else {
+            dock.background = null
+        }
         (dots.layoutParams as FrameLayout.LayoutParams).bottomMargin = dockH + bottom
         nowPlaying?.let { (it.layoutParams as FrameLayout.LayoutParams).topMargin = top + dp(8) }
         (pager.layoutParams as FrameLayout.LayoutParams).apply {
             topMargin = top + dp(8) + if (nowPlayingShown) dp(80) else 0
-            bottomMargin = dockH + bottom + dp(16)
+            // Canvas home: widgets run the full height and scroll behind the floating dock.
+            bottomMargin = if (canvasMode) bottom + dp(8) else dockH + bottom + dp(16)
         }
+        dots.visibility = if (canvasMode) View.GONE else View.VISIBLE
         (dropZone.layoutParams as FrameLayout.LayoutParams).topMargin = top + dp(8)
         panel.applyInsets(top, bottom)
         root.requestLayout()
@@ -438,9 +453,38 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     }
 
     /** Pager positions: 0 = left widget page, 1..pages = home pages, last = right widget page. */
-    private fun pagerCount() = home.pages.size + 2
+    /** One long free-scrolling strip of widgets instead of pages (the "canvas" home). */
+    private var canvasMode = false
+    private var stripScroll: android.widget.HorizontalScrollView? = null
+    private var stripX = 0
+
+    /** Strip width in fine columns: everything placed, plus one empty screen to grow into. */
+    private fun stripCols(): Int {
+        val right = home.pages.getOrNull(0)?.maxOfOrNull { it.x + it.w } ?: 0
+        return max(2, (right + hc - 1) / hc + 1) * hc
+    }
+
+    /** Columns of the grid you're placing into right now. */
+    private val gc get() = if (canvasMode) stripCols() else hc
+
+    private fun buildStrip(): View {
+        val sc = stripCols()
+        val cl = buildPage(0, sc)
+        val hsv = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        val screenW = pager.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        hsv.addView(cl, FrameLayout.LayoutParams(screenW * (sc / hc), MATCH))
+        hsv.setOnScrollChangeListener { _, x, _, _, _ -> stripX = x }
+        hsv.post { hsv.scrollTo(stripX, 0) }
+        stripScroll = hsv
+        return hsv
+    }
+
+    private fun pagerCount() = if (canvasMode) 1 else home.pages.size + 2
     private fun lastPagePos() = home.pages.size
-    private fun isHomePage(pos: Int) = pos in 1..home.pages.size
+    private fun isHomePage(pos: Int) = canvasMode || pos in 1..home.pages.size
 
     private inner class HomeAdapter : RecyclerView.Adapter<FrameHolder>() {
         override fun getItemCount() = pagerCount()
@@ -448,6 +492,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         override fun onBindViewHolder(holder: FrameHolder, position: Int) {
             holder.frame.removeAllViews()
             val v = when {
+                canvasMode -> buildStrip()
                 position == 0 -> buildFeed(false)
                 position > home.pages.size -> buildFeed(true)
                 else -> buildPage(position - 1)
@@ -466,6 +511,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private fun isFeed(g: Grid) = g.maxRows == FEED_ROWS
 
     private fun gridAt(pos: Int): Grid? = when {
+        canvasMode -> home.pages.getOrNull(0)?.let { Grid(it, hr, 1, stripCols(), FEED_SCALE) }
         pos == 0 -> Grid(home.feed, FEED_ROWS, 0, feedCols(), FEED_SCALE)
         pos > home.pages.size -> Grid(home.feed2, FEED_ROWS, pos, feedCols(), FEED_SCALE)
         else -> home.pages.getOrNull(pos - 1)?.let { Grid(it, hr, pos, hc, FEED_SCALE) }
@@ -506,8 +552,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         return findCell(holder.frame)
     }
 
-    private fun buildPage(index: Int): View {
-        val cl = CellLayout(this, hc, hr)
+    private fun buildPage(index: Int, colCount: Int = hc): View {
+        val cl = CellLayout(this, colCount, hr)
         cl.listener = object : CellLayout.Listener {
             override fun onEmptyLongPress(cx: Int, cy: Int) = homeMenu(index, cx, cy)
             override fun onDoubleTap() = lockScreen()
@@ -924,6 +970,23 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             dock.addView(v, LinearLayout.LayoutParams(0, MATCH, 1f))
             dockSlots.add(v)
         }
+        if (canvasMode) {
+            // Little button on the pill that opens the hidden row (the tray).
+            dock.addView(ImageView(this).apply {
+                setImageResource(R.drawable.ic_expand)
+                setColorFilter(Color.WHITE)
+                rotation = 180f
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(0x33FFFFFF)
+                }
+                setOnClickListener {
+                    it.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+                    if (panel.isOpen()) panel.close() else panel.openTray()
+                }
+            }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { gravity = Gravity.CENTER_VERTICAL; marginStart = dp(4) })
+        }
     }
 
     private fun refreshPages() {
@@ -956,19 +1019,19 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun pageOf(item: Item) = home.pages.indexOfFirst { p -> p.any { it === item } }
 
-    private fun fits(page: List<Item>, x: Int, y: Int, w: Int, h: Int, ignore: Item?, maxRows: Int = hr, maxCols: Int = hc): Boolean {
+    private fun fits(page: List<Item>, x: Int, y: Int, w: Int, h: Int, ignore: Item?, maxRows: Int = hr, maxCols: Int = gc): Boolean {
         if (x < 0 || y < 0 || x + w > maxCols || y + h > maxRows) return false
         return page.none { it !== ignore && x < it.x + it.w && it.x < x + w && y < it.y + it.h && it.y < y + h }
     }
 
-    private fun findSpotIn(items: List<Item>, w: Int, h: Int, maxRows: Int, maxCols: Int = hc): Pair<Int, Int>? {
+    private fun findSpotIn(items: List<Item>, w: Int, h: Int, maxRows: Int, maxCols: Int = gc): Pair<Int, Int>? {
         for (y in 0..maxRows - h) for (x in 0..maxCols - w) if (fits(items, x, y, w, h, null, maxRows, maxCols)) return Pair(x, y)
         return null
     }
 
     private fun findSpot(p: Int, w: Int, h: Int): Pair<Int, Int>? {
         val page = home.pages.getOrNull(p) ?: return null
-        for (y in 0..hr - h) for (x in 0..hc - w) if (fits(page, x, y, w, h, null)) return Pair(x, y)
+        for (x in 0..gc - w) for (y in 0..hr - h) if (fits(page, x, y, w, h, null)) return Pair(x, y)
         return null
     }
 
@@ -1109,10 +1172,38 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             }
             Prefs.sp(this).edit().putBoolean(homeFine, true).apply()
         }
+        val stripKey = "strip_$profile"
+        if (canvasMode && !Prefs.sp(this).getBoolean(stripKey, false)) {
+            // One-time: keep a copy of the classic layout, then lay every page side by side on one strip.
+            Store.saveHome(this, "${profile}_classic", home)
+            val strip = mutableListOf<Item>()
+            home.pages.forEachIndexed { i, page ->
+                for (item in page) { item.x += i * hc; strip += item }
+            }
+            for (item in home.feed + home.feed2) {
+                item.h = item.h.coerceIn(1, hr)
+                item.w = item.w.coerceIn(1, hc)
+                val right = strip.maxOfOrNull { it.x + it.w } ?: 0
+                val spot = findSpotIn(strip, item.w, item.h, hr, right + hc * 2) ?: continue
+                item.x = spot.first; item.y = spot.second
+                strip += item
+            }
+            home.pages.clear()
+            home.pages.add(strip)
+            home.feed.clear()
+            home.feed2.clear()
+            Prefs.sp(this).edit().putBoolean(stripKey, true).apply()
+            save()
+        } else if (!canvasMode && Prefs.sp(this).getBoolean(stripKey, false)) {
+            home = Store.loadHome(this, "${profile}_classic")
+            Prefs.sp(this).edit().putBoolean(stripKey, false).apply()
+            save()
+        }
+        if (home.pages.isEmpty()) home.pages.add(mutableListOf())
         for (page in home.pages) for (item in page) {
-            item.w = item.w.coerceIn(1, hc)
+            item.w = item.w.coerceIn(1, gc)
             item.h = item.h.coerceIn(1, hr)
-            item.x = item.x.coerceIn(0, hc - item.w)
+            item.x = item.x.coerceIn(0, gc - item.w)
             item.y = item.y.coerceIn(0, hr - item.h)
         }
     }
@@ -1459,6 +1550,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         if (d == null || dir == 0) return
         if (d.src == DragSrc.DRAWER && !d.homeMode) {
             panel.flipPage(dir)
+            return
+        }
+        if (canvasMode) {
+            stripScroll?.let { it.smoothScrollBy((dir * it.width * 0.6f).toInt(), 0) }
             return
         }
         val target = pager.currentItem + dir
@@ -1879,7 +1974,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                         val dy = e.y - downY
                         if (abs(dx) > dp(80) && abs(dx) > abs(dy) * 1.5f) {
                             item = null
-                            pager.setCurrentItem((pager.currentItem + if (dx < 0) 1 else -1).coerceIn(0, pagerCount() - 1), true)
+                            if (canvasMode) stripScroll?.let { it.smoothScrollBy((if (dx < 0) 1 else -1) * (it.width * 0.8f).toInt(), 0) }
+                            else pager.setCurrentItem((pager.currentItem + if (dx < 0) 1 else -1).coerceIn(0, pagerCount() - 1), true)
                             postInvalidateDelayed(350)
                         } else if (abs(dx) < slop && abs(dy) < slop) {
                             item = null
