@@ -806,7 +806,12 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             }
             Item.MAIL -> MailCard(
                 this, repo, (item.key ?: "com.microsoft.office.outlook").substringBefore('|'),
-                item.style, item.key?.substringAfter('|', "")?.ifBlank { null }, item.title,
+                item.style, item.key?.split('|')?.getOrNull(1)?.ifBlank { null }, item.title,
+                when (item.key?.split('|')?.getOrNull(2)) {
+                    "web" -> "https://outlook.live.com/mail/"
+                    "webwork" -> "https://outlook.office.com/mail/"
+                    else -> null
+                },
             ).apply {
                 setOnLongClickListener { holdThenEdit(it, item, index); true }
             }
@@ -3022,9 +3027,15 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
      * different inboxes), its name and its colour.
      */
     private fun mailCardMenu(sel: Item) {
-        val pkg = (sel.key ?: "com.microsoft.office.outlook").substringBefore('|')
-        fun setAccount(a: String) { sel.key = if (a.isBlank()) pkg else "$pkg|$a"; saveAndRefresh() }
-        val seen = MailStore.mails.filter { it.pkg == pkg }.map { it.account.trim() }.filter { it.isNotBlank() }.distinct()
+        val parts = (sel.key ?: "com.microsoft.office.outlook").split('|')
+        val pkg = parts[0]
+        var acct = parts.getOrNull(1) ?: ""
+        var open = parts.getOrNull(2) ?: ""
+        fun store() { sel.key = listOf(pkg, acct, open).joinToString("|").trimEnd('|'); saveAndRefresh() }
+        fun setAccount(a: String) { acct = a; store() }
+        val seen = (MailStore.mails.filter { it.pkg == pkg }.map { it.account.trim() } +
+            (Prefs.sp(this).getStringSet("mail_accounts_$pkg", emptySet()) ?: emptySet()))
+            .filter { it.isNotBlank() }.distinct()
         menu("Email card", listOf(
             opt("Choose account…") {
                 val opts = seen.map { a -> opt(a) { setAccount(a) } } +
@@ -3034,6 +3045,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     }
                 if (seen.isEmpty()) toast("No ${repo.label(repo.apps.keys.firstOrNull { it.startsWith("$pkg/") } ?: pkg)} accounts seen yet; type the address instead")
                 menu("Show emails for", opts)
+            },
+            opt("When tapped, open…") {
+                menu("Open", listOf(
+                    opt("The Outlook app") { open = ""; store() },
+                    opt("Outlook on the web — personal (outlook.live.com)") { open = "web"; store() },
+                    opt("Outlook on the web — work (office.com)") { open = "webwork"; store() },
+                ))
             },
             opt("Rename…") { labelDialog(sel.title ?: "", "Card name") { sel.title = it; saveAndRefresh() } },
             opt("Colour…") {

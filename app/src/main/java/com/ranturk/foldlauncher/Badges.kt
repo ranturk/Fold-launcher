@@ -134,6 +134,17 @@ class BadgeService : NotificationListenerService() {
             }
         }
         main.post { MailStore.update(mails) }
+        // Remember every account seen in mail notifications, so cards can be set to one even when the inbox is empty.
+        try {
+            val sp = androidx.preference.PreferenceManager.getDefaultSharedPreferences(this)
+            mails.filter { it.account.isNotBlank() }.groupBy { it.pkg }.forEach { (pkg, list) ->
+                val key = "mail_accounts_$pkg"
+                val old = sp.getStringSet(key, emptySet()) ?: emptySet()
+                val all = old + list.map { it.account.trim() }
+                if (all.size != old.size) sp.edit().putStringSet(key, all).apply()
+            }
+        } catch (_: Exception) {
+        }
         for (sbn in list) {
             if (sbn.isOngoing) continue
             if ((sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) continue

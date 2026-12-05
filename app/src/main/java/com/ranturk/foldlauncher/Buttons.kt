@@ -117,6 +117,7 @@ class FlashlightButton(ctx: Context) : ToggleBubble(ctx, ctx.getDrawable(R.drawa
 class MailCard(
     ctx: Context, private val repo: AppRepository, private val pkg: String,
     private val style: String? = null, private val account: String? = null, private val label: String? = null,
+    private val webUrl: String? = null,
 ) : FrameLayout(ctx) {
     private val main = Handler(Looper.getMainLooper())
     private val pages = arrayOf(page(), page())
@@ -172,10 +173,22 @@ class MailCard(
         setOnClickListener {
             performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
             val m = mails().getOrNull(idx)
-            if (m == null) appKey?.let { repo.launch(it, this) } else openMail(m)
+            if (m != null) openMail(m)
+            else if (webUrl != null) openWeb()
+            else appKey?.let { repo.launch(it, this) }
         }
         isLongClickable = true
         show(false)
+    }
+
+    /** This card's inbox on the web (e.g. outlook.live.com for a personal account), so it never shows the other account. */
+    private fun openWeb() {
+        try {
+            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(webUrl))
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            appKey?.let { repo.launch(it, this) }
+        }
     }
 
     /** Tap an email: read it, reply right here, or open it in the app. */
