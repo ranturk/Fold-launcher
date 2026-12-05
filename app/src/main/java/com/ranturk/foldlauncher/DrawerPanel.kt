@@ -68,6 +68,7 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
     private val blur = BackgroundView(ctx, 0)
     private val tint = View(ctx)
     private val body = FrameLayout(ctx)
+    private val dockSpacer = View(ctx)
     private val trayBlock = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
     private val trayFrame = FrameLayout(ctx)
     private val navSpacer = View(ctx)
@@ -282,8 +283,6 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
     }
 
     fun setWallpaperScroll(f: Float) = blur.setScroll(f)
-
-    private val dockSpacer = View(context)
 
     /** Side-mounted dock: the dock doesn't ride inside the tray, so drop its space. */
     fun setDockInTray(inTray: Boolean) {
