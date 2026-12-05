@@ -446,7 +446,7 @@ class CleanFace(
     private val tick = object : Runnable {
         override fun run() {
             invalidate()
-            if (System.currentTimeMillis() - loadedAt > 5 * 60_000) loadEvents()
+            if (System.currentTimeMillis() - loadedAt > 5 * 60_000) { loadEvents(); fetchWeather() }
             postDelayed(this, 1000L * (60 - (System.currentTimeMillis() / 1000 % 60)).coerceAtLeast(1))
         }
     }
@@ -513,8 +513,23 @@ class CleanFace(
         val fresh = System.currentTimeMillis() - sp.getLong("weather_time", 0) < 30 * 60_000
         val hasCurrent = try { org.json.JSONObject(sp.getString("weather_json", null) ?: "").has("current") } catch (e: Exception) { false }
         if (fresh && hasCurrent) return
-        if (!sp.contains("weather_lat")) return
-        val lat = sp.getFloat("weather_lat", 0f); val lon = sp.getFloat("weather_lon", 0f)
+        var lat = sp.getFloat("weather_lat", Float.NaN); var lon = sp.getFloat("weather_lon", Float.NaN)
+        // No saved spot yet: use the phone's last known location.
+        val allowed = context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (allowed) try {
+            val lm = context.getSystemService(android.location.LocationManager::class.java)
+            @Suppress("MissingPermission")
+            val loc = listOf(android.location.LocationManager.NETWORK_PROVIDER, android.location.LocationManager.PASSIVE_PROVIDER, android.location.LocationManager.GPS_PROVIDER)
+                .mapNotNull { pr -> try { lm?.getLastKnownLocation(pr) } catch (e: Exception) { null } }.maxByOrNull { it.time }
+            if (loc != null) {
+                lat = loc.latitude.toFloat(); lon = loc.longitude.toFloat()
+                sp.edit().putFloat("weather_lat", lat).putFloat("weather_lon", lon).apply()
+            }
+        } catch (_: Exception) {
+        }
+        if (lat.isNaN() || lon.isNaN()) { needsLocation = !allowed; post { invalidate() }; return }
+        needsLocation = false
         val unit = if (java.util.Locale.getDefault().country in setOf("US", "LR", "MM")) "fahrenheit" else "celsius"
         Thread {
             try {
@@ -532,12 +547,15 @@ class CleanFace(
         }.start()
     }
 
+    private var needsLocation = false
+
     private fun glass(c: Canvas, r: RectF, d: Float) {
         val rr = 30 * d
         p.clearShadowLayer()
-        p.color = 0x14FFFFFF
+        p.shader = LinearGradient(0f, r.top, 0f, r.bottom, 0x47101420, 0x5C0C0F18, Shader.TileMode.CLAMP)
         c.drawRoundRect(r, rr, rr, p)
-        p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d; p.color = 0x2EFFFFFF
+        p.shader = null
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d; p.color = 0x38FFFFFF
         c.drawRoundRect(r, rr, rr, p)
         p.style = Paint.Style.FILL
     }
@@ -562,7 +580,7 @@ class CleanFace(
 
         // ---- Clock, date, weather
         val timeSize = min(cw * 0.3f, 120 * d)
-        val clockH = timeSize * 1.15f + 34 * d + (if (wx != null) 70 * d else 0f) + 36 * d
+        val clockH = timeSize * 1.15f + 34 * d + 70 * d + 36 * d
         val clock = RectF(left, 0f, left + cw, clockH)
         glass(c, clock, d); cards += clock to "clock"
         shadow(d)
@@ -599,6 +617,14 @@ class CleanFace(
             p.textSize = 15 * d; p.color = 0xCCFFFFFF.toInt()
             if (sub.size == 1) c.drawText(sub[0], x, rowY - (p.descent() + p.ascent()) / 2, p)
             else sub.forEachIndexed { i, s -> c.drawText(s, x, rowY - 4 * d + i * 20 * d, p) }
+        } else {
+            val y = dateY + 22 * d
+            p.clearShadowLayer(); p.color = 0x24FFFFFF
+            c.drawRect(cx - cw * 0.3f, y, cx + cw * 0.3f, y + 1 * d, p)
+            shadow(d)
+            p.typeface = light; p.textSize = 16 * d; p.color = 0xCCFFFFFF.toInt(); p.textAlign = Paint.Align.CENTER
+            c.drawText(if (needsLocation) "Tap to show the weather" else "Loading weather…", cx, y + 38 * d - (p.descent() + p.ascent()) / 2, p)
+            cards += RectF(clock.left, y, clock.right, clock.bottom) to "weather"
         }
         var y = clock.bottom + gap
 
@@ -691,12 +717,13 @@ class CleanFace(
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val app = appHits.firstOrNull { it.first.contains(e.x, e.y) }?.second
-        val card = cards.firstOrNull { it.first.contains(e.x, e.y) }?.second
+        val card = cards.lastOrNull { it.first.contains(e.x, e.y) }?.second
         if (app == null && card == null) return false
         if (e.actionMasked == MotionEvent.ACTION_UP && e.eventTime - e.downTime < 400) {
             performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
             when {
                 app != null -> repo.launch(app, this)
+                card == "weather" -> if (needsLocation) (context as? Activity)?.requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), 79) else fetchWeather()
                 card == "clock" -> onClock()
                 card == "calendar" -> if (!calAllowed()) (context as? Activity)?.requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), 78) else onCalendar()
             }
@@ -711,4 +738,7 @@ class CleanFace(
     }
 
     override fun onDetachedFromWindow() { removeCallbacks(tick); Badges.removeListener(badgeListener); super.onDetachedFromWindow() }
+
+    /** After a permission is granted. */
+    fun reload() { loadEvents(); fetchWeather(); invalidate() }
 }
