@@ -1011,26 +1011,41 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             saveAndRefresh()
         }
         val wide = min(cols, 4)
-        menu("Add Fold widget", listOf(
-            opt("Inbox") { place(Item(Item.INBOX), wide, 2) },
-            opt("Calendar") { place(Item(Item.CALENDAR), wide, 2) },
+        // Grouped so the list stays short: pick a category, then the widget.
+        val controls = listOf(
+            opt("Flashlight") { place(Item(Item.FLASH), 1, 2) },
+            opt("Brightness slider") { place(Item(Item.BRIGHT), 1, 3) },
+            opt("Volume slider") { place(Item(Item.VOLUME), 1, 3) },
+            opt("VPN button") { place(Item(Item.VPN), 1, 2) },
+            opt("VPN card (wide)") { place(Item(Item.VPN), wide, 1) },
+            opt("Media player") { place(Item(Item.MEDIA), wide, 1) },
+        )
+        val time = listOf(
             opt("Weather & clock") {
                 place(Item(Item.WEATHER), wide, 1)
                 askPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)
             },
-            opt("Home Assistant device") {
-                chooseHaEntity { id, name -> place(Item(Item.HA, key = id, title = name), 2, 1) }
+            opt("Calendar") { place(Item(Item.CALENDAR), wide, 2) },
+            opt("Alarm") { place(Item(Item.ALARM), 1, 2) },
+        )
+        val email = listOf(
+            opt("Inbox (all mail apps)") { place(Item(Item.INBOX), wide, 2) },
+            opt("Outlook — Work") { place(Item(Item.MAIL, key = "com.microsoft.office.outlook", title = "Work"), 2, 2) },
+            opt("Outlook — Personal") {
+                Ui.prompt(this, "Personal email card", "you@outlook.com", "", "Add",
+                    "Shows emails for this address from the Outlook app. Add your personal account to Outlook so its notifications come through.") { acct ->
+                    place(Item(Item.MAIL, key = "com.microsoft.office.outlook|${acct.trim()}", title = "Personal", style = "green"), 2, 2)
+                }
             },
-            opt("Media player") { place(Item(Item.MEDIA), wide, 1) },
-            opt("VPN button (ExpressVPN)") { place(Item(Item.VPN), 1, 2) },
-            opt("VPN card (wide)") { place(Item(Item.VPN), wide, 1) },
-            opt("Flashlight button") { place(Item(Item.FLASH), 1, 2) },
-            opt("Alarm button") { place(Item(Item.ALARM), 1, 2) },
-            opt("Home Assistant (tap to open)") { place(Item(Item.HAHOME), 1, 1) },
-            opt("Home Assistant live status") { place(Item(Item.HAHOME, style = "live"), 2, 2) },
-            opt("Home Assistant lights") { place(Item(Item.HALIGHTS), wide, 3) },
-            opt("Brightness slider") { place(Item(Item.BRIGHT), 1, 3) },
-            opt("Volume slider") { place(Item(Item.VOLUME), 1, 3) },
+            opt("Gmail") { place(Item(Item.MAIL, key = "com.google.android.gm", title = "Gmail", style = "red"), 2, 2) },
+        )
+        val ha = listOf(
+            opt("Home tile (opens Home panel)") { place(Item(Item.HAHOME), 1, 1) },
+            opt("Home live status") { place(Item(Item.HAHOME, style = "live"), 2, 2) },
+            opt("Lights") { place(Item(Item.HALIGHTS), wide, 3) },
+            opt("Single device…") { chooseHaEntity { id, name -> place(Item(Item.HA, key = id, title = name), 2, 1) } },
+        )
+        val apps = listOf(
             opt("Folder card…") { folderCardWizard(null) { item -> place(item, 2, 2) } },
             opt("App logo tile…") { pickApp { k -> place(Item(Item.LOGO, key = k), 1, 1) } },
             opt("App or shortcut button…") {
@@ -1041,23 +1056,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     if (scs.isEmpty()) choices[0].second() else menu("What should the button do?", choices)
                 }
             },
-            opt("Email card: Outlook (work)") { place(Item(Item.MAIL, key = "com.microsoft.office.outlook", title = "Work"), 2, 2) },
-            opt("Email card: Gmail (red)") { place(Item(Item.MAIL, key = "com.google.android.gm", title = "Gmail", style = "red"), 2, 2) },
-            opt("Email card: Personal (green)") {
-                val input = EditText(this)
-                input.hint = "Personal address, e.g. you@outlook.com"
-                val frame = FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(input) }
-                AlertDialog.Builder(this)
-                    .setTitle("Personal email card")
-                    .setMessage("Shows emails for this address from the Outlook app. Add your personal account to the Outlook app so its notifications come through.")
-                    .setView(frame)
-                    .setPositiveButton("Add") { _, _ ->
-                        val acct = input.text.toString().trim()
-                        place(Item(Item.MAIL, key = "com.microsoft.office.outlook|$acct", title = "Personal", style = "green"), 2, 2)
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
-            },
+        )
+        menu("Add Fold widget", listOf(
+            opt("Controls…") { menu("Controls", controls) },
+            opt("Time & weather…") { menu("Time & weather", time) },
+            opt("Email…") { menu("Email", email) },
+            opt("Home Assistant…") { menu("Home Assistant", ha) },
+            opt("Apps & folders…") { menu("Apps & folders", apps) },
         ))
     }
 
@@ -1192,8 +1197,6 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     }
 
     // ---------------------------------------------------------------- layout helpers
-
-    private fun pageOf(item: Item) = home.pages.indexOfFirst { p -> p.any { it === item } }
 
     private fun fits(page: List<Item>, x: Int, y: Int, w: Int, h: Int, ignore: Item?, maxRows: Int = hr, maxCols: Int = gc): Boolean {
         if (x < 0 || y < 0 || x + w > maxCols || y + h > maxRows) return false
@@ -1625,7 +1628,6 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
     }
 
-    private var dwellSlot = -2
 
     private fun scheduleTrayOpen() {
         if (trayOpenPending || panel.isOpen()) return
@@ -2432,35 +2434,16 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         if (options.isEmpty()) return
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(8), 0, dp(8))
+            setPadding(dp(6), dp(8), dp(6), dp(8))
+            minimumWidth = dp(240)
         }
         var pw: PopupWindow? = null
-        if (title != null) {
-            col.addView(TextView(this).apply {
-                text = title
-                textSize = 13f
-                setTextColor(0x99FFFFFF.toInt())
-                setPadding(dp(20), dp(6), dp(20), dp(6))
-                maxLines = 1
-            })
-        }
-        options.forEach { (label, action) ->
-            col.addView(TextView(this).apply {
-                text = label
-                textSize = 15f
-                setTextColor(Color.WHITE)
-                setPadding(dp(22), dp(11), dp(28), dp(11))
-                minWidth = dp(180)
-                isClickable = true
-                setOnClickListener {
-                    pw?.dismiss()
-                    action()
-                }
-            })
-        }
+        if (title != null) col.addView(Ui.header(this, title, small = true))
+        options.forEach { (label, action) -> col.addView(Ui.row(this, label) { pw?.dismiss(); action() }) }
         val scroll = ScrollView(this).apply {
-            background = rounded(0xF21A1E25.toInt(), dp(20).toFloat())
+            background = Ui.panel(this@LauncherActivity, 24)
             clipToOutline = true
+            isVerticalScrollBarEnabled = false
             addView(col)
         }
         scroll.measure(
@@ -2479,16 +2462,19 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         if (y < topInset + dp(8)) y = anchor.bottom + dp(8)
         y = y.coerceIn(dp(8), max(dp(8), root.height - h - dp(8)))
         p.showAtLocation(root, Gravity.NO_GRAVITY, x, y)
+        // Grow out of the thing you pressed.
+        scroll.pivotX = (anchor.centerX() - x).toFloat().coerceIn(0f, w.toFloat())
+        scroll.pivotY = if (y < anchor.top) h.toFloat() else 0f
+        scroll.scaleX = 0.9f; scroll.scaleY = 0.9f; scroll.alpha = 0f
+        scroll.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(200)
+            .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)).start()
         popup = p
     }
 
     /** A plain dialog list, used where a popup has nothing to sit next to. */
     private fun menu(title: String?, options: List<Pair<String, () -> Unit>>) {
         if (options.isEmpty()) return
-        val labels: Array<CharSequence> = options.map<Pair<String, () -> Unit>, CharSequence> { it.first }.toTypedArray()
-        val b = AlertDialog.Builder(this).setItems(labels) { _, w -> options[w].second() }
-        if (title != null) b.setTitle(title)
-        b.show()
+        Ui.sheet(this, title, options)
     }
 
     private fun shortcutOpts(key: String): MutableList<Pair<String, () -> Unit>> =
@@ -2522,40 +2508,6 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             saveAndRefresh()
         },
     )
-
-    private fun widgetOptions(item: Item): List<Pair<String, () -> Unit>> {
-        val opts = mutableListOf(opt("Move or resize") { showResize(item) }, opt("Card style…") { styleMenu(item) })
-        if (widgets.awm.getAppWidgetInfo(item.widgetId)?.configure != null) {
-            opts += opt("Widget settings") { widgets.reconfigure(item.widgetId) }
-        }
-        opts += opt("Remove") {
-            removeEverywhere(item)
-            widgets.delete(item.widgetId)
-            saveAndRefresh()
-        }
-        return opts
-    }
-
-    private fun feedOptions(item: Item, feed: MutableList<Item>): List<Pair<String, () -> Unit>> {
-        val i = feed.indexOf(item)
-        val opts = mutableListOf(
-            opt("Taller") { item.h += 40; saveAndRefresh() },
-            opt("Shorter") { item.h = max(80, item.h - 40); saveAndRefresh() },
-        )
-        if (i > 0) opts += opt("Move up") { feed.removeAt(i); feed.add(i - 1, item); saveAndRefresh() }
-        if (i in 0 until feed.size - 1) opts += opt("Move down") {
-            feed.removeAt(i); feed.add(i + 1, item); saveAndRefresh()
-        }
-        if (widgets.awm.getAppWidgetInfo(item.widgetId)?.configure != null) {
-            opts += opt("Widget settings") { widgets.reconfigure(item.widgetId) }
-        }
-        opts += opt("Remove") {
-            feed.remove(item)
-            widgets.delete(item.widgetId)
-            saveAndRefresh()
-        }
-        return opts
-    }
 
     private fun dockEmptyOptions(i: Int): List<Pair<String, () -> Unit>> = listOf(
         opt("Add app…") { pickApp { k -> home.dock[i] = Item.app(k); saveAndRefresh() } },
@@ -3064,36 +3016,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         ))
     }
 
-    private fun labelDialog(current: String, title: String = "Section label", onSave: (String) -> Unit) {
-        val input = EditText(this)
-        input.setText(current)
-        input.hint = "e.g. Social & Communication"
-        input.setSelectAllOnFocus(true)
-        val frame = FrameLayout(this)
-        frame.setPadding(dp(20), dp(8), dp(20), 0)
-        frame.addView(input)
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(frame)
-            .setPositiveButton("Save") { _, _ -> onSave(input.text.toString().ifBlank { "Section" }) }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
+    private fun labelDialog(current: String, title: String = "Section label", onSave: (String) -> Unit) =
+        Ui.prompt(this, title, if (title == "Section label") "e.g. Social & Communication" else title, current, "Save") {
+            onSave(it.trim().ifBlank { if (title == "Section label") "Section" else current })
+        }
 
-    private fun renameDialog(current: String, onSave: (String) -> Unit) {
-        val input = EditText(this)
-        input.setText(current)
-        input.setSelectAllOnFocus(true)
-        val frame = FrameLayout(this)
-        frame.setPadding(dp(20), dp(8), dp(20), 0)
-        frame.addView(input)
-        AlertDialog.Builder(this)
-            .setTitle("Folder name")
-            .setView(frame)
-            .setPositiveButton("Save") { _, _ -> onSave(input.text.toString().ifBlank { "Folder" }) }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
+    private fun renameDialog(current: String, onSave: (String) -> Unit) =
+        Ui.prompt(this, "Folder name", "Folder", current, "Save") { onSave(it.ifBlank { "Folder" }) }
 
     // ---------------------------------------------------------------- actions
 

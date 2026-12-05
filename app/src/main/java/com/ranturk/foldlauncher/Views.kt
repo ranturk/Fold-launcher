@@ -216,11 +216,6 @@ class BackgroundView(ctx: Context, private val dim: Int = 0x26000000) : View(ctx
         invalidate()
     }
 
-    fun setScroll(f: Float) {
-        scroll = f.coerceIn(0f, 1f)
-        if (bmp != null) invalidate()
-    }
-
     override fun onDraw(canvas: Canvas) {
         val b = bmp ?: return
         if (width == 0 || height == 0) return

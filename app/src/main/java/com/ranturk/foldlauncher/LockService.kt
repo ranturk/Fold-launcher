@@ -22,8 +22,6 @@ class LockService : AccessibilityService() {
 
     fun lock() = performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
 
-    fun showBlackout() = Blackout.show(this)
-
     companion object {
         var instance: LockService? = null
     }

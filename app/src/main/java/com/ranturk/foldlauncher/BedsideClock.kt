@@ -454,19 +454,6 @@ class BedsideClockActivity : Activity() {
         }
     }
 
-    /** A light: the whole card is the dimmer. Tap to switch, slide sideways to set brightness. */
-    private fun lightCard(o: JSONObject): View {
-        val id = o.optString("entity_id")
-        val on = o.optString("state") == "on"
-        val bri = o.optJSONObject("attributes")?.optInt("brightness", 255) ?: 255
-        return LightTile(this, name(o), on, if (on) (bri * 100 / 255).coerceIn(1, 100) else 0) { isOn, pct ->
-            when {
-                !isOn || pct == 0 -> call("light", "turn_off", id)
-                else -> call("light", "turn_on", id, JSONObject().put("brightness_pct", pct))
-            }
-        }.apply { layoutParams = LinearLayout.LayoutParams(-1, dp(84)) }
-    }
-
     private fun lockCard(o: JSONObject): View {
         val id = o.optString("entity_id")
         var locked = o.optString("state") == "locked"

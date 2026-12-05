@@ -284,8 +284,6 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
         tint.setBackgroundColor(if (b == null) SOLID_TINT else GLASS_TINT)
     }
 
-    fun setWallpaperScroll(f: Float) = blur.setScroll(f)
-
     /** Side-mounted dock: the dock doesn't ride inside the tray, so drop its space. */
     fun setDockInTray(inTray: Boolean) {
         dockSpacer.layoutParams = dockSpacer.layoutParams.apply { height = if (inTray) Prefs.dockRowPx(context) else 0 }
@@ -498,13 +496,6 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
     }
 
     fun entryAt(i: Int): String? = keys.getOrNull(i)
-
-    /** Top of the drawer's app grid, in window coordinates (above it is the "send to home" zone). */
-    fun gridTop(): Int {
-        val loc = IntArray(2)
-        pager.getLocationInWindow(loc)
-        return loc[1]
-    }
 
     // ---- Position & animation ----
 
