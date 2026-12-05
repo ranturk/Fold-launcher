@@ -303,7 +303,7 @@ object HomeDashboard {
                 .filter { !Regex("(?i)segment\\s*\\d+|dreamview|music mode").containsMatchIn(name(it)) }
             fun groupName(n: String) = when {
                 Regex("(?i)master\\s*bed|nightstand").containsMatchIn(n) -> "Master bedroom"
-                Regex("(?i)bath").containsMatchIn(n) -> "Bathroom"
+                Regex("(?i)bath").containsMatchIn(n) -> "Master bath"
                 else -> n.replace(Regex("(?i)\\s*(\\d+|left|right|light\\s*\\d+|bulb\\s*\\d*)$"), "").trim().ifBlank { n }
             }
             fun dimmable(o: JSONObject): Boolean {

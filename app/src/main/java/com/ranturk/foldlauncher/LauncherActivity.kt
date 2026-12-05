@@ -2098,6 +2098,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                                 sel.type in Item.CARDS -> styleMenu(sel)
                                 sel.type == Item.FOLDER && sel.style?.startsWith("card|") == true ->
                                     folderCardWizard(sel) { saveAndRefresh() }
+                                sel.type == Item.MAIL -> mailCardMenu(sel)
                                 sel.type == Item.HAHOME -> menu("Home Assistant tile", listOf(
                                     opt("Logo only") { sel.style = null; saveAndRefresh() },
                                     opt("Live status (lights, lock, thermostat)") {
@@ -3014,6 +3015,35 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             item.apps.addAll(apps)
             done(item)
         }
+    }
+
+    /**
+     * Email card settings: which account inside the app it follows (so two Outlook cards can show two
+     * different inboxes), its name and its colour.
+     */
+    private fun mailCardMenu(sel: Item) {
+        val pkg = (sel.key ?: "com.microsoft.office.outlook").substringBefore('|')
+        fun setAccount(a: String) { sel.key = if (a.isBlank()) pkg else "$pkg|$a"; saveAndRefresh() }
+        val seen = MailStore.mails.filter { it.pkg == pkg }.map { it.account.trim() }.filter { it.isNotBlank() }.distinct()
+        menu("Email card", listOf(
+            opt("Choose account…") {
+                val opts = seen.map { a -> opt(a) { setAccount(a) } } +
+                    opt("All accounts") { setAccount("") } +
+                    opt("Type an address…") {
+                        labelDialog(sel.key?.substringAfter('|', "") ?: "", "Account address") { setAccount(it.trim()) }
+                    }
+                if (seen.isEmpty()) toast("No ${repo.label(repo.apps.keys.firstOrNull { it.startsWith("$pkg/") } ?: pkg)} accounts seen yet; type the address instead")
+                menu("Show emails for", opts)
+            },
+            opt("Rename…") { labelDialog(sel.title ?: "", "Card name") { sel.title = it; saveAndRefresh() } },
+            opt("Colour…") {
+                menu("Card colour", listOf(
+                    opt("App colour") { sel.style = null; saveAndRefresh() },
+                    opt("Red") { sel.style = "red"; saveAndRefresh() },
+                    opt("Green") { sel.style = "green"; saveAndRefresh() },
+                ))
+            },
+        ))
     }
 
     private fun labelDialog(current: String, title: String = "Section label", onSave: (String) -> Unit) {

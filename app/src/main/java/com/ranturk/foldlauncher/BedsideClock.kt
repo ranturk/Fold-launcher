@@ -397,7 +397,7 @@ class BedsideClockActivity : Activity() {
         // Rooms with several bulbs act as one: master bedroom, bathroom, and any "Lamp 1 / Lamp 2" style pairs.
         fun groupName(n: String): String = when {
             Regex("(?i)master\\s*bed").containsMatchIn(n) -> "Master bedroom"
-            Regex("(?i)bath").containsMatchIn(n) -> "Bathroom"
+            Regex("(?i)bath").containsMatchIn(n) -> "Master bath"
             else -> n.replace(Regex("(?i)\\s*(\\d+|left|right|light\\s*\\d+|bulb\\s*\\d*)$"), "").trim().ifBlank { n }
         }
         fun dimmable(o: JSONObject): Boolean {
