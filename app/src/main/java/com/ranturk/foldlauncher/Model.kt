@@ -47,6 +47,7 @@ class Item(
         const val LOGO = "logo"
         const val HALIGHTS = "halights"
         const val BRIGHT = "bright"
+        const val HAHOME = "hahome"
         const val MAIL = "mail"
         val CARDS = setOf(WIDGET, MEDIA, INBOX, CALENDAR, WEATHER, HA, HALIGHTS)
 

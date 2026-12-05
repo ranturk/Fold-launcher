@@ -784,6 +784,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 tile.setOnLongClickListener { holdThenEdit(it, item, index); true }
                 tile
             }
+            Item.HAHOME -> HaHomeTile(this).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
             Item.BRIGHT -> BrightnessPill(this).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
             Item.HALIGHTS -> HaLightsCard(this).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
             Item.LOGO -> {
@@ -1019,6 +1020,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             opt("VPN card (wide)") { place(Item(Item.VPN), wide, 1) },
             opt("Flashlight button") { place(Item(Item.FLASH), 1, 2) },
             opt("Alarm button") { place(Item(Item.ALARM), 1, 2) },
+            opt("Home Assistant (tap to open)") { place(Item(Item.HAHOME), 1, 1) },
             opt("Home Assistant lights") { place(Item(Item.HALIGHTS), wide, 3) },
             opt("Brightness slider") { place(Item(Item.BRIGHT), 1, 3) },
             opt("Folder card…") { folderCardWizard(null) { item -> place(item, 2, 2) } },
