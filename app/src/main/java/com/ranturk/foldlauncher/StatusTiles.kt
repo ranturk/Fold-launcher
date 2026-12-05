@@ -430,31 +430,74 @@ class DeskCalendarCard(ctx: Context, private val onTap: () -> Unit) : View(ctx) 
 }
 
 /**
- * The calm home you get after pinching out: a nearly see-through glass card with a big clock,
- * the date and the current weather. Uses the weather the launcher already downloaded.
+ * The calm home you get after pinching out: barely-there glass cards with a big clock, the date and
+ * weather, a small month calendar with what's up next, and the apps that have notifications.
  */
-class CleanFace(ctx: Context, private val onClock: () -> Unit) : View(ctx) {
+class CleanFace(
+    ctx: Context, private val repo: AppRepository,
+    private val onClock: () -> Unit, private val onCalendar: () -> Unit,
+) : View(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val thin = Typeface.create("sans-serif-thin", Typeface.NORMAL)
     private val light = Typeface.create("sans-serif-light", Typeface.NORMAL)
-    private val card = RectF()
+    private val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    private val cards = ArrayList<Pair<RectF, String>>()
+    private val appHits = ArrayList<Pair<RectF, String>>()
     private val tick = object : Runnable {
-        override fun run() { invalidate(); postDelayed(this, 1000L * (60 - (System.currentTimeMillis() / 1000 % 60)).coerceAtLeast(1)) }
+        override fun run() {
+            invalidate()
+            if (System.currentTimeMillis() - loadedAt > 5 * 60_000) loadEvents()
+            postDelayed(this, 1000L * (60 - (System.currentTimeMillis() / 1000 % 60)).coerceAtLeast(1))
+        }
+    }
+    private val badgeListener: () -> Unit = { post { invalidate() } }
+
+    private class Ev(val title: String, val begin: Long, val allDay: Boolean, val color: Int)
+    private var events = listOf<Ev>()
+    private var loadedAt = 0L
+
+    private fun calAllowed() = context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+
+    private fun loadEvents() {
+        loadedAt = System.currentTimeMillis()
+        if (!calAllowed()) return
+        val app = context.applicationContext
+        Thread {
+            val now = System.currentTimeMillis()
+            val list = ArrayList<Ev>()
+            try {
+                val uri = android.provider.CalendarContract.Instances.CONTENT_URI.buildUpon().also {
+                    android.content.ContentUris.appendId(it, now - 6 * 3600_000L)
+                    android.content.ContentUris.appendId(it, now + 7 * 86_400_000L)
+                }.build()
+                app.contentResolver.query(uri, arrayOf("title", "begin", "end", "allDay", "displayColor"), "visible=1", null, "begin ASC")?.use { c ->
+                    while (c.moveToNext() && list.size < 3) {
+                        val end = c.getLong(2); val allDay = c.getInt(3) == 1
+                        if (end < now) continue
+                        list += Ev(c.getString(0) ?: "Event", c.getLong(1), allDay, c.getInt(4) or 0xFF000000.toInt())
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            post { events = list; invalidate() }
+        }.start()
     }
 
     private data class Wx(val temp: Int, val text: String, val hi: Int, val lo: Int, val icon: Int)
 
     private fun weather(): Wx? = try {
         val o = org.json.JSONObject(Prefs.sp(context).getString("weather_json", null) ?: "")
-        val cur = o.getJSONObject("current"); val dd = o.getJSONObject("daily")
-        val code = cur.optInt("weather_code"); val day = cur.optInt("is_day", 1) == 1
-        Wx(Math.round(cur.optDouble("temperature_2m")).toInt(),
+        val dd = o.getJSONObject("daily")
+        val cur = o.optJSONObject("current")
+        val code = cur?.optInt("weather_code", -1) ?: -1
+        val day = (cur?.optInt("is_day", 1) ?: 1) == 1
+        val hi = Math.round(dd.getJSONArray("temperature_2m_max").optDouble(0)).toInt()
+        val lo = Math.round(dd.getJSONArray("temperature_2m_min").optDouble(0)).toInt()
+        Wx(cur?.optDouble("temperature_2m")?.takeIf { !it.isNaN() }?.let { Math.round(it).toInt() } ?: hi,
             when (code) {
                 0 -> "Clear"; 1, 2 -> "Partly cloudy"; 3 -> "Cloudy"; 45, 48 -> "Fog"; in 51..57 -> "Drizzle"
                 in 61..67 -> "Rain"; in 71..77 -> "Snow"; in 80..82 -> "Showers"; 85, 86 -> "Snow showers"; in 95..99 -> "Thunderstorms"; else -> ""
-            },
-            Math.round(dd.getJSONArray("temperature_2m_max").optDouble(0)).toInt(),
-            Math.round(dd.getJSONArray("temperature_2m_min").optDouble(0)).toInt(),
+            }, hi, lo,
             when (code) {
                 0, 1 -> if (day) R.drawable.ic_sun else R.drawable.ic_moon
                 in 51..67, in 80..82 -> R.drawable.ic_rain
@@ -464,41 +507,77 @@ class CleanFace(ctx: Context, private val onClock: () -> Unit) : View(ctx) {
             })
     } catch (e: Exception) { null }
 
+    /** Refreshes the shared weather if it's missing or more than half an hour old. */
+    private fun fetchWeather() {
+        val sp = Prefs.sp(context)
+        val fresh = System.currentTimeMillis() - sp.getLong("weather_time", 0) < 30 * 60_000
+        val hasCurrent = try { org.json.JSONObject(sp.getString("weather_json", null) ?: "").has("current") } catch (e: Exception) { false }
+        if (fresh && hasCurrent) return
+        if (!sp.contains("weather_lat")) return
+        val lat = sp.getFloat("weather_lat", 0f); val lon = sp.getFloat("weather_lon", 0f)
+        val unit = if (java.util.Locale.getDefault().country in setOf("US", "LR", "MM")) "fahrenheit" else "celsius"
+        Thread {
+            try {
+                val url = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
+                    "&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min" +
+                    "&temperature_unit=$unit&timezone=auto&forecast_days=1"
+                val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 10000; conn.readTimeout = 10000
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                org.json.JSONObject(body)
+                sp.edit().putString("weather_json", body).putLong("weather_time", System.currentTimeMillis()).apply()
+                post { requestLayout(); invalidate() }
+            } catch (_: Exception) {
+            }
+        }.start()
+    }
+
+    private fun glass(c: Canvas, r: RectF, d: Float) {
+        val rr = 30 * d
+        p.clearShadowLayer()
+        p.color = 0x14FFFFFF
+        c.drawRoundRect(r, rr, rr, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d; p.color = 0x2EFFFFFF
+        c.drawRoundRect(r, rr, rr, p)
+        p.style = Paint.Style.FILL
+    }
+
+    private fun shadow(d: Float) = p.setShadowLayer(10 * d, 0f, 2 * d, 0x40000000)
+
+    private fun caps(c: Canvas, t: String, x: Float, y: Float, d: Float) {
+        p.typeface = medium; p.textSize = 11.5f * d; p.letterSpacing = 0.12f; p.color = 0xB3FFFFFF.toInt(); p.textAlign = Paint.Align.LEFT
+        c.drawText(t, x, y, p)
+        p.letterSpacing = 0f
+    }
+
     override fun onDraw(c: Canvas) {
         val d = resources.displayMetrics.density
         val w = width.toFloat(); val h = height.toFloat()
+        cards.clear(); appHits.clear()
         val now = Calendar.getInstance()
         val wx = weather()
         val cw = min(w - 32 * d, 560 * d)
         val left = (w - cw) / 2
+        val gap = 12 * d
+
+        // ---- Clock, date, weather
         val timeSize = min(cw * 0.3f, 120 * d)
-        val cardH = timeSize * 1.15f + 34 * d + (if (wx != null) 70 * d else 0f) + 36 * d
-        card.set(left, 0f, left + cw, cardH.coerceAtMost(h))
-        val r = 34 * d
-        // Barely-there glass.
-        p.color = 0x14FFFFFF
-        c.drawRoundRect(card, r, r, p)
-        p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d; p.color = 0x2EFFFFFF
-        c.drawRoundRect(card, r, r, p)
-        p.style = Paint.Style.FILL
-        p.setShadowLayer(10 * d, 0f, 2 * d, 0x40000000)
-        val cx = card.centerX()
-        // Time
+        val clockH = timeSize * 1.15f + 34 * d + (if (wx != null) 70 * d else 0f) + 36 * d
+        val clock = RectF(left, 0f, left + cw, clockH)
+        glass(c, clock, d); cards += clock to "clock"
+        shadow(d)
+        val cx = clock.centerX()
         p.textAlign = Paint.Align.CENTER; p.color = Color.WHITE; p.typeface = thin; p.textSize = timeSize
-        val h24 = DateFormat.is24HourFormat(context)
-        val tTop = card.top + 22 * d
-        c.drawText(DateFormat.format(if (h24) "HH:mm" else "h:mm", now).toString(), cx, tTop - p.ascent() * 0.86f, p)
+        val tTop = clock.top + 22 * d
+        c.drawText(DateFormat.format(if (DateFormat.is24HourFormat(context)) "HH:mm" else "h:mm", now).toString(), cx, tTop - p.ascent() * 0.86f, p)
         val dateY = tTop + timeSize * 1.02f + 10 * d
-        // Date
         p.typeface = light; p.textSize = 19 * d; p.color = 0xE6FFFFFF.toInt()
         c.drawText(DateFormat.format("EEEE, MMMM d", now).toString(), cx, dateY, p)
-        // Weather
         if (wx != null) {
             val y = dateY + 22 * d
-            p.clearShadowLayer()
-            p.color = 0x24FFFFFF
+            p.clearShadowLayer(); p.color = 0x24FFFFFF
             c.drawRect(cx - cw * 0.3f, y, cx + cw * 0.3f, y + 1 * d, p)
-            p.setShadowLayer(10 * d, 0f, 2 * d, 0x40000000)
+            shadow(d)
             val rowY = y + 38 * d
             val tempTxt = "${wx.temp}°"
             p.typeface = light; p.textSize = 34 * d
@@ -507,8 +586,7 @@ class CleanFace(ctx: Context, private val onClock: () -> Unit) : View(ctx) {
             val sub = listOf(wx.text, "H ${wx.hi}°  L ${wx.lo}°").filter { it.isNotBlank() }
             val subW = sub.maxOf { p.measureText(it) }
             val ic = 30 * d
-            val total = ic + 12 * d + tempW + 16 * d + subW
-            var x = cx - total / 2
+            var x = cx - (ic + 12 * d + tempW + 16 * d + subW) / 2
             context.getDrawable(wx.icon)?.mutate()?.let {
                 it.setTint(Color.WHITE)
                 it.setBounds(x.toInt(), (rowY - ic / 2).toInt(), (x + ic).toInt(), (rowY + ic / 2).toInt())
@@ -519,17 +597,118 @@ class CleanFace(ctx: Context, private val onClock: () -> Unit) : View(ctx) {
             c.drawText(tempTxt, x, rowY - (p.descent() + p.ascent()) / 2, p)
             x += tempW + 16 * d
             p.textSize = 15 * d; p.color = 0xCCFFFFFF.toInt()
-            sub.forEachIndexed { i, s -> c.drawText(s, x, rowY - 4 * d + i * 20 * d - (if (sub.size == 1) -8 * d else 0f), p) }
+            if (sub.size == 1) c.drawText(sub[0], x, rowY - (p.descent() + p.ascent()) / 2, p)
+            else sub.forEachIndexed { i, s -> c.drawText(s, x, rowY - 4 * d + i * 20 * d, p) }
+        }
+        var y = clock.bottom + gap
+
+        // ---- Month and up next
+        val rowH = 186 * d
+        if (y + rowH <= h) {
+            val half = (cw - gap) / 2
+            val mon = RectF(left, y, left + half, y + rowH)
+            val next = RectF(left + half + gap, y, left + cw, y + rowH)
+            glass(c, mon, d); glass(c, next, d)
+            cards += mon to "calendar"; cards += next to "calendar"
+            val pad = 16 * d
+            // Month
+            caps(c, DateFormat.format("MMMM", now).toString().uppercase(), mon.left + pad, mon.top + pad + 10 * d, d)
+            val gl = mon.left + pad * 0.6f; val gw = mon.width() - pad * 1.2f
+            val colW = gw / 7
+            val first = (now.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, 1) }
+            val start = first.get(Calendar.DAY_OF_WEEK) - 1
+            val days = now.getActualMaximum(Calendar.DAY_OF_MONTH)
+            val today = now.get(Calendar.DAY_OF_MONTH)
+            val weeks = (start + days + 6) / 7
+            val gridTop = mon.top + pad + 26 * d
+            val cellH = (mon.bottom - pad * 0.7f - gridTop) / (weeks + 1)
+            p.textAlign = Paint.Align.CENTER; p.typeface = medium; p.textSize = min(10.5f * d, cellH * 0.55f)
+            p.color = 0x80FFFFFF.toInt()
+            "SMTWTFS".forEachIndexed { i, ch -> c.drawText(ch.toString(), gl + colW * (i + 0.5f), gridTop + cellH * 0.5f - (p.descent() + p.ascent()) / 2, p) }
+            p.typeface = Typeface.DEFAULT; p.textSize = min(11.5f * d, cellH * 0.58f)
+            for (dd in 1..days) {
+                val idx = start + dd - 1
+                val dx = gl + colW * (idx % 7 + 0.5f)
+                val dy = gridTop + cellH * (idx / 7 + 1.5f)
+                if (dd == today) {
+                    p.color = Color.WHITE; c.drawCircle(dx, dy, min(colW, cellH) * 0.48f, p)
+                    p.color = 0xFF1E2024.toInt(); p.typeface = Typeface.DEFAULT_BOLD
+                } else { p.color = if (dd < today) 0x66FFFFFF else 0xE6FFFFFF.toInt(); p.typeface = Typeface.DEFAULT }
+                c.drawText("$dd", dx, dy - (p.descent() + p.ascent()) / 2, p)
+            }
+            // Up next
+            caps(c, "UP NEXT", next.left + pad, next.top + pad + 10 * d, d)
+            var ey = next.top + pad + 30 * d
+            val tw = next.width() - pad * 2 - 12 * d
+            if (!calAllowed() || events.isEmpty()) {
+                p.typeface = light; p.textSize = 15 * d; p.color = 0xCCFFFFFF.toInt(); p.textAlign = Paint.Align.LEFT
+                c.drawText(if (!calAllowed()) "Tap to show events" else "Nothing scheduled", next.left + pad, ey + 18 * d, p)
+            } else events.forEach { ev ->
+                if (ey + 40 * d > next.bottom - pad * 0.5f) return@forEach
+                p.color = ev.color
+                c.drawRoundRect(next.left + pad, ey, next.left + pad + 4 * d, ey + 38 * d, 2 * d, 2 * d, p)
+                p.textAlign = Paint.Align.LEFT; p.typeface = medium; p.textSize = 14.5f * d; p.color = Color.WHITE
+                var t = ev.title
+                while (t.length > 2 && p.measureText(t) > tw) t = t.dropLast(2) + "…"
+                c.drawText(t, next.left + pad + 12 * d, ey + 15 * d, p)
+                val evCal = Calendar.getInstance().apply { timeInMillis = ev.begin }
+                val sameDay = evCal.get(Calendar.DAY_OF_YEAR) == now.get(Calendar.DAY_OF_YEAR) && evCal.get(Calendar.YEAR) == now.get(Calendar.YEAR)
+                val dayTxt = if (sameDay) "Today" else DateFormat.format("EEE", evCal).toString()
+                val whenTxt = if (ev.allDay) "$dayTxt · All day" else "$dayTxt · " + DateFormat.getTimeFormat(context).format(evCal.time)
+                p.typeface = light; p.textSize = 12.5f * d; p.color = 0xB3FFFFFF.toInt()
+                c.drawText(whenTxt, next.left + pad + 12 * d, ey + 33 * d, p)
+                ey += 48 * d
+            }
+            y = mon.bottom + gap
+        }
+
+        // ---- Apps with notifications
+        val icon = 42 * d
+        val nh = icon + 58 * d
+        if (y + nh <= h) {
+            val box = RectF(left, y, left + cw, y + nh)
+            glass(c, box, d)
+            val pad = 16 * d
+            val pkgs = Badges.activePackages().mapNotNull { pkg -> repo.apps.keys.firstOrNull { it.startsWith("$pkg/") } }
+            caps(c, "NOTIFICATIONS", box.left + pad, box.top + pad + 10 * d, d)
+            if (pkgs.isEmpty()) {
+                p.typeface = light; p.textSize = 15 * d; p.color = 0xCCFFFFFF.toInt(); p.textAlign = Paint.Align.LEFT
+                c.drawText("You're all caught up", box.left + pad, box.top + pad + 46 * d, p)
+            } else {
+                val ig = 14 * d
+                val fit = ((cw - pad * 2 + ig) / (icon + ig)).toInt().coerceAtLeast(1)
+                pkgs.take(fit).forEachIndexed { i, k ->
+                    val x = box.left + pad + i * (icon + ig)
+                    val top = box.top + pad + 24 * d
+                    repo.icon(k)?.let { it.setBounds(x.toInt(), top.toInt(), (x + icon).toInt(), (top + icon).toInt()); it.draw(c) }
+                    BadgeArt.draw(c, context, x + icon + 4 * d, top - 4 * d, 17 * d, Badges.countFor(listOf(k)))
+                    appHits += RectF(x, top, x + icon, top + icon) to k
+                }
+            }
         }
         p.clearShadowLayer()
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (!card.contains(e.x, e.y)) return false
-        if (e.actionMasked == MotionEvent.ACTION_UP && e.eventTime - e.downTime < 400) onClock()
+        val app = appHits.firstOrNull { it.first.contains(e.x, e.y) }?.second
+        val card = cards.firstOrNull { it.first.contains(e.x, e.y) }?.second
+        if (app == null && card == null) return false
+        if (e.actionMasked == MotionEvent.ACTION_UP && e.eventTime - e.downTime < 400) {
+            performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+            when {
+                app != null -> repo.launch(app, this)
+                card == "clock" -> onClock()
+                card == "calendar" -> if (!calAllowed()) (context as? Activity)?.requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), 78) else onCalendar()
+            }
+        }
         return true
     }
 
-    override fun onAttachedToWindow() { super.onAttachedToWindow(); post(tick) }
-    override fun onDetachedFromWindow() { removeCallbacks(tick); super.onDetachedFromWindow() }
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        post(tick); Badges.addListener(badgeListener)
+        loadEvents(); fetchWeather()
+    }
+
+    override fun onDetachedFromWindow() { removeCallbacks(tick); Badges.removeListener(badgeListener); super.onDetachedFromWindow() }
 }

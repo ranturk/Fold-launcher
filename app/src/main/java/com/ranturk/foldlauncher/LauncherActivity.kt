@@ -3085,8 +3085,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private fun showCleanFace(on: Boolean) {
         if (on) {
             if (cleanFace != null) return
-            val f = CleanFace(this) { appMatching("clock")?.let { k -> repo.launch(k, root) } }
-            root.addView(f, FrameLayout.LayoutParams(MATCH, MATCH).apply { topMargin = topInset + (root.height * 0.14f).toInt() })
+            val f = CleanFace(this, repo,
+                onClock = { appMatching("clock")?.let { k -> repo.launch(k, root) } },
+                onCalendar = { appMatching("calendar")?.let { k -> repo.launch(k, root) } })
+            root.addView(f, FrameLayout.LayoutParams(MATCH, MATCH).apply { topMargin = topInset + (root.height * 0.06f).toInt() })
             f.alpha = 0f; f.translationY = dp(40).toFloat(); f.scaleX = 0.96f; f.scaleY = 0.96f
             f.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setStartDelay(260).setDuration(600)
                 .setInterpolator(android.view.animation.DecelerateInterpolator(1.8f)).start()
