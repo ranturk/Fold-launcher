@@ -185,40 +185,32 @@ class FolderCard(ctx: Context, private val repo: AppRepository, private val titl
         p.textSize = min(16 * d, h * 0.12f)
         c.drawText(title, pad + sym + 8 * d, pad + sym / 2 - (p.descent() + p.ascent()) / 2, p)
         p.typeface = Typeface.DEFAULT
-        // App icons
+        // App icons: four across, then a second row (or more) below. Everything that fits is shown.
         hits.clear()
         val top = pad + sym + 12 * d
-        val availH = h - top - pad
+        val availH = h - top - pad * 0.8f
         val availW = w - pad * 2
-        val gap = 10 * d
-        val icon = min(44 * d, min(availH, (availW - gap * 3) / 4))
-        val cols = ((availW + gap) / (icon + gap)).toInt().coerceAtLeast(1)
-        val rows = ((availH + gap) / (icon + gap)).toInt().coerceAtLeast(1)
-        val max = cols * rows
-        val shown = if (apps.size > max) apps.take(max - 1) else apps
-        shown.forEachIndexed { i, k ->
-            val x = pad + (i % cols) * (icon + gap)
+        val cols = 4
+        val gap = min(12 * d, availW * 0.05f)
+        val wantRows = ((apps.size + cols - 1) / cols).coerceAtLeast(1)
+        val byWidth = (availW - gap * (cols - 1)) / cols
+        // As many rows as fit with icons at least 26dp tall.
+        var rows = wantRows
+        while (rows > 1 && (availH - gap * (rows - 1)) / rows < 26 * d) rows--
+        val icon = min(46 * d, min(byWidth, (availH - gap * (rows - 1)) / rows))
+        val step = if (cols > 1) (availW - icon) / (cols - 1) else 0f
+        apps.take(cols * rows).forEachIndexed { i, k ->
+            val x = pad + (i % cols) * step
             val y = top + (i / cols) * (icon + gap)
             val dr = repo.icon(k) ?: return@forEachIndexed
             dr.setBounds(x.toInt(), y.toInt(), (x + icon).toInt(), (y + icon).toInt())
             dr.draw(c)
             hits += RectF(x, y, x + icon, y + icon) to k
-            if (Badges.countFor(listOf(k)) > 0) {
-                p.color = Color.WHITE
-                c.drawCircle(x + icon - 3 * d, y + 3 * d, 6.5f * d, p)
-                p.color = 0xFFE5484D.toInt()
-                c.drawCircle(x + icon - 3 * d, y + 3 * d, 5 * d, p)
+            val n = Badges.countFor(listOf(k))
+            if (n > 0 && Badges.enabled) {
+                val bh = (icon * 0.4f).coerceIn(14 * d, 18 * d)
+                BadgeArt.draw(c, context, x + icon + bh * 0.25f, y - bh * 0.25f, bh, n)
             }
-        }
-        if (apps.size > max) {
-            val i = max - 1
-            val x = pad + (i % cols) * (icon + gap)
-            val y = top + (i / cols) * (icon + gap)
-            p.color = 0x33FFFFFF
-            c.drawRoundRect(x, y, x + icon, y + icon, icon * 0.3f, icon * 0.3f, p)
-            p.color = Color.WHITE; p.textAlign = Paint.Align.CENTER; p.typeface = Typeface.DEFAULT_BOLD; p.textSize = icon * 0.32f
-            c.drawText("+${apps.size - i}", x + icon / 2, y + icon / 2 - (p.descent() + p.ascent()) / 2, p)
-            p.typeface = Typeface.DEFAULT
         }
     }
 

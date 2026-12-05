@@ -137,6 +137,13 @@
             app:key="notify_motion"
             app:title="Notification motion"
             app:useSimpleSummaryProvider="true" />
+        <ListPreference
+            app:defaultValue="capsule"
+            app:entries="@array/badge_styles"
+            app:entryValues="@array/badge_style_values"
+            app:key="badge_style"
+            app:title="Badge style"
+            app:useSimpleSummaryProvider="true" />
         <Preference
             app:key="badge_access"
             app:summary="Turn on notification access for Fold Launcher so badges can count notifications"

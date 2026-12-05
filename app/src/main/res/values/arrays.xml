@@ -2,6 +2,8 @@
 <resources>
     <string-array name="notify_motions"><item>Pulse (swell and settle)</item><item>Wiggle</item><item>Bounce</item><item>Glow only</item><item>None</item></string-array>
     <string-array name="notify_motion_values"><item>pulse</item><item>wiggle</item><item>bounce</item><item>glow</item><item>none</item></string-array>
+    <string-array name="badge_styles"><item>Red count</item><item>Glass chip</item><item>Dot only</item></string-array>
+    <string-array name="badge_style_values"><item>capsule</item><item>glass</item><item>dot</item></string-array>
     <string-array name="dock_sides"><item>Bottom</item><item>Left side</item><item>Right side</item><item>No dock (widgets only)</item></string-array>
     <string-array name="dock_side_values"><item>bottom</item><item>left</item><item>right</item><item>none</item></string-array>
     <string-array name="counts">

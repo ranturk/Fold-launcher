@@ -45,6 +45,9 @@ class HaHomeTile(ctx: Context, private val live: Boolean = false) : View(ctx) {
     private val bulb = ctx.getDrawable(R.drawable.ic_bulb)?.mutate()
     private val lockIcon = ctx.getDrawable(R.drawable.ic_lock)?.mutate()
     private val thermo = ctx.getDrawable(R.drawable.ic_thermo)?.mutate()
+    private val moon = ctx.getDrawable(R.drawable.ic_moon)?.mutate()
+    private var routineId: String? = null
+    private val hits = ArrayList<Pair<RectF, String>>()
     private val main = Handler(Looper.getMainLooper())
     private val poll = object : Runnable {
         override fun run() { refresh(); main.postDelayed(this, 60_000) }
@@ -66,7 +69,13 @@ class HaHomeTile(ctx: Context, private val live: Boolean = false) : View(ctx) {
             val lock = all.filter { it.optString("entity_id").startsWith("lock.") }
                 .let { l -> l.firstOrNull { (it.optJSONObject("attributes")?.optString("friendly_name") ?: "").contains("front", true) } ?: l.firstOrNull() }
             val climate = all.firstOrNull { it.optString("entity_id").startsWith("climate.") }
+            val routine = all.firstOrNull { o ->
+                val id = o.optString("entity_id")
+                (id.startsWith("script.") || id.startsWith("scene.")) &&
+                    Regex("(?i)bed|night|sleep|goodnight").containsMatchIn(id + " " + (o.optJSONObject("attributes")?.optString("friendly_name") ?: ""))
+            }?.optString("entity_id")
             main.post {
+                routineId = routine
                 lightsOn = n
                 lockName = lock?.optJSONObject("attributes")?.optString("friendly_name")
                 locked = lock?.let { it.optString("state") == "locked" }
@@ -98,63 +107,98 @@ class HaHomeTile(ctx: Context, private val live: Boolean = false) : View(ctx) {
         }
     }
 
-    /** Live layout: small mark + "Home", then lights / front door / thermostat rows (or chips when short). */
+    /** One app-style tile: rounded gradient square with a white glyph (or the temperature). */
+    private fun appTile(c: Canvas, x: Float, y: Float, s: Float, from: Int, to: Int, ic: android.graphics.drawable.Drawable?, text: String?, ink: Int, d: Float) {
+        val r = s * 0.27f
+        p.shader = LinearGradient(x, y, x, y + s, from, to, Shader.TileMode.CLAMP)
+        p.setShadowLayer(4 * d, 0f, 1.5f * d, 0x33000000)
+        c.drawRoundRect(x, y, x + s, y + s, r, r, p)
+        p.clearShadowLayer(); p.shader = null
+        p.color = 0x2EFFFFFF
+        c.drawRoundRect(x + s * 0.08f, y + s * 0.05f, x + s * 0.92f, y + s * 0.45f, r * 0.8f, r * 0.8f, p)
+        if (text != null) {
+            p.color = ink; p.textAlign = Paint.Align.CENTER; p.typeface = Typeface.DEFAULT_BOLD
+            p.textSize = s * (if (text.length > 3) 0.3f else 0.36f)
+            c.drawText(text, x + s / 2, y + s / 2 - (p.descent() + p.ascent()) / 2, p)
+            p.typeface = Typeface.DEFAULT
+        } else ic?.let {
+            val g = (s * 0.5f).toInt()
+            it.setTint(ink)
+            it.setBounds((x + (s - g) / 2).toInt(), (y + (s - g) / 2).toInt(), (x + (s + g) / 2).toInt(), (y + (s + g) / 2).toInt())
+            it.draw(c)
+        }
+    }
+
+    /** Live layout, styled like the folder cards: mark + "Home", then lights / lock / thermostat / bedtime as app tiles. */
     private fun drawLive(c: Canvas, w: Float, h: Float, d: Float) {
-        val pad = 14 * d
-        val markS = min(22 * d, h * 0.16f)
+        val pad = 16 * d
+        val markS = 22 * d
         HomeDashboard.drawHaMark(c, pad + markS / 2, pad + markS / 2, markS, p, d)
         p.color = Color.WHITE; p.textAlign = Paint.Align.LEFT; p.typeface = Typeface.DEFAULT_BOLD
-        p.textSize = min(15 * d, h * 0.12f)
+        p.textSize = min(16 * d, h * 0.12f)
         c.drawText("Home", pad + markS + 8 * d, pad + markS / 2 - (p.descent() + p.ascent()) / 2, p)
-        val lockCol = when (locked) { true -> 0xFF7CF2B5.toInt(); false -> 0xFFFFB199.toInt(); null -> 0xCCFFFFFF.toInt() }
-        val rows = listOf(
-            Triple(bulb, if (lightsOn < 0) "…" else if (lightsOn == 0) "Lights off" else if (lightsOn == 1) "1 light on" else "$lightsOn lights on",
-                if (lightsOn > 0) 0xFFFFE08A.toInt() else 0xCCFFFFFF.toInt()),
-            Triple(lockIcon, when (locked) { true -> "Locked"; false -> "Unlocked"; null -> "No lock" }, lockCol),
-            Triple(thermo, if (tempNow.isNaN()) "No thermostat" else "${tempNow.roundToInt()}°" + (if (!tempSet.isNaN()) "  →  ${tempSet.roundToInt()}°" else ""),
-                when { hvac.contains("heat") -> 0xFFFFC09A.toInt(); hvac.contains("cool") -> 0xFFA9D8FF.toInt(); else -> 0xCCFFFFFF.toInt() }),
+        p.typeface = Typeface.DEFAULT
+        hits.clear()
+        val top = pad + markS + 12 * d
+        val availW = w - pad * 2
+        val gap = min(12 * d, availW * 0.05f)
+        // Leave room for a caption under each tile when the card is tall enough.
+        val capH = 16 * d
+        val byW = (availW - gap * 3) / 4
+        val roomy = h - top - pad * 0.8f - capH - 4 * d >= min(byW, 46 * d) * 0.85f
+        val icon = min(46 * d, min(byW, h - top - pad * 0.8f - (if (roomy) capH + 4 * d else 0f)))
+        val step = (availW - icon) / 3
+        val lightsOnNow = lightsOn > 0
+        val tiles = listOf(
+            "lights" to Triple(if (lightsOnNow) 0xFFFFD66B.toInt() to 0xFFF5A524.toInt() else 0x40FFFFFF to 0x26FFFFFF,
+                bulb to null, if (lightsOn < 0) "Lights" else if (lightsOn == 0) "Off" else "$lightsOn on"),
+            "lock" to Triple(when (locked) {
+                true -> 0xFF4ADE80.toInt() to 0xFF16A34A.toInt()
+                false -> 0xFFFF8A65.toInt() to 0xFFE5484D.toInt()
+                null -> 0x40FFFFFF to 0x26FFFFFF
+            }, lockIcon to null, when (locked) { true -> "Locked"; false -> "Unlocked"; null -> "Lock" }),
+            "thermo" to Triple(when {
+                hvac.contains("heat") -> 0xFFFFB37A.toInt() to 0xFFF0703C.toInt()
+                hvac.contains("cool") -> 0xFF7CC4FF.toInt() to 0xFF2F80ED.toInt()
+                else -> 0xFFF7F8FA.toInt() to 0xFFDDE2E8.toInt()
+            }, thermo to (if (tempNow.isNaN()) null else "${tempNow.roundToInt()}°"),
+                if (hvac.contains("heat")) "Heating" else if (hvac.contains("cool")) "Cooling" else if (!tempSet.isNaN()) "Set ${tempSet.roundToInt()}°" else "Climate"),
+            "bed" to Triple(0xFF7B6CF6.toInt() to 0xFF3B2F9E.toInt(), moon to null, "Bedtime"),
         )
-        val top = pad + markS + 8 * d
-        val avail = h - top - pad
-        if (avail / 3 >= 22 * d && w > 120 * d) {
-            // Stacked rows
-            val rowH = min(avail / 3, 34 * d)
-            rows.forEachIndexed { idx, (ic, text, col) ->
-                val cy = top + rowH * idx + rowH / 2
-                val s = (rowH * 0.55f).toInt()
-                ic?.setTint(col)
-                ic?.setBounds(pad.toInt(), (cy - s / 2).toInt(), (pad + s).toInt(), (cy + s / 2).toInt())
-                ic?.draw(c)
-                p.typeface = if (idx == 0 && lightsOn > 0 || idx == 1 && locked == false) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                p.color = col; p.textSize = min(14 * d, rowH * 0.48f)
-                var t = text
-                while (t.length > 3 && p.measureText(t) > w - pad * 2 - s - 8 * d) t = t.dropLast(2) + "…"
-                c.drawText(t, pad + s + 8 * d, cy - (p.descent() + p.ascent()) / 2, p)
-            }
-        } else {
-            // Compact chips: icon over a short value
-            val cw = (w - pad * 2) / 3
-            val short = listOf(if (lightsOn > 0) "$lightsOn" else "Off", if (locked == true) "Locked" else if (locked == false) "Open" else "–",
-                if (tempNow.isNaN()) "–" else "${tempNow.roundToInt()}°")
-            rows.forEachIndexed { idx, (ic, _, col) ->
-                val cx = pad + cw * idx + cw / 2
-                val s = (min(cw, avail) * 0.4f).toInt()
-                val iy = top + avail * 0.2f
-                ic?.setTint(col)
-                ic?.setBounds((cx - s / 2).toInt(), iy.toInt(), (cx + s / 2).toInt(), (iy + s).toInt())
-                ic?.draw(c)
-                p.color = col; p.textAlign = Paint.Align.CENTER; p.typeface = Typeface.DEFAULT_BOLD
-                p.textSize = min(12 * d, cw * 0.22f)
-                c.drawText(short[idx], cx, iy + s + p.textSize * 1.3f, p)
+        tiles.forEachIndexed { i, (key, t) ->
+            val (cols, glyph, caption) = t
+            val x = pad + i * step
+            val heat = key == "thermo" && !hvac.contains("heat") && !hvac.contains("cool")
+            appTile(c, x, top, icon, cols.first, cols.second, glyph.first, glyph.second,
+                if (heat) 0xFF1E2024.toInt() else if (key == "lights" && !lightsOnNow || key == "lock" && locked == null) 0xE6FFFFFF.toInt() else Color.WHITE, d)
+            hits += RectF(x, top, x + icon, top + icon) to key
+            if (roomy) {
+                p.color = 0xE6FFFFFF.toInt(); p.textAlign = Paint.Align.CENTER; p.textSize = min(11.5f * d, step * 0.22f)
+                var cap = caption
+                while (cap.length > 3 && p.measureText(cap) > step + gap * 0.5f) cap = cap.dropLast(2) + "…"
+                c.drawText(cap, x + icon / 2, top + icon + 4 * d - p.ascent(), p)
             }
         }
-        p.typeface = Typeface.DEFAULT
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> animate().scaleX(0.95f).scaleY(0.95f).setDuration(90).start()
+            MotionEvent.ACTION_DOWN -> animate().scaleX(0.97f).scaleY(0.97f).setDuration(90).start()
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+        }
+        if (live && e.actionMasked == MotionEvent.ACTION_UP && e.eventTime - e.downTime < 400) {
+            val hit = hits.firstOrNull { it.first.contains(e.x, e.y) }?.second
+            val id = routineId
+            if (hit == "bed" && id != null) {
+                // Run the bedtime routine straight from the card.
+                val cancel = MotionEvent.obtain(e).apply { action = MotionEvent.ACTION_CANCEL }
+                super.onTouchEvent(cancel); cancel.recycle()
+                performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
+                Thread { HomeAssistant.service(context, id.substringBefore('.'), "turn_on", id) }.start()
+                android.widget.Toast.makeText(context, "Bedtime started", android.widget.Toast.LENGTH_SHORT).show()
+                main.postDelayed({ refresh() }, 2500)
+                return true
+            }
         }
         return super.onTouchEvent(e)
     }

@@ -118,16 +118,6 @@ class IconView(ctx: Context, showLabel: Boolean, iconSize: Int) : LinearLayout(c
     }
 
     private var badge = 0
-    private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFF4D58.toInt() }
-    private val badgeRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        color = 0x660E1116
-    }
-    private val badgeText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textAlign = Paint.Align.CENTER
-        typeface = android.graphics.Typeface.DEFAULT_BOLD
-    }
 
     fun setBadge(n: Int) {
         if (n > badge && isAttachedToWindow) NotifyMotion.play(this)
@@ -139,16 +129,16 @@ class IconView(ctx: Context, showLabel: Boolean, iconSize: Int) : LinearLayout(c
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
-        if (badge <= 0 || image.width == 0) return
-        val r = image.width * 0.19f
-        val cx = image.right - r * 0.55f
-        val cy = image.top + r * 0.55f
-        canvas.drawCircle(cx, cy, r, badgePaint)
-        badgeRing.strokeWidth = r * 0.18f
-        canvas.drawCircle(cx, cy, r, badgeRing)
-        val text = if (badge > 99) "99+" else badge.toString()
-        badgeText.textSize = r * (if (text.length > 2) 0.85f else 1.15f)
-        canvas.drawText(text, cx, cy - (badgeText.descent() + badgeText.ascent()) / 2f, badgeText)
+        if (badge <= 0 || image.width == 0 || !Badges.enabled) return
+        if (bubble) {
+            // Big app tiles: tucked inside the rounded corner, like the widget cards.
+            val r = tileRadius(this, width.toFloat(), height.toFloat())
+            val inset = maxOf(dp(9).toFloat(), r * 0.36f)
+            BadgeArt.draw(canvas, context, width - inset, inset, dp(20).toFloat(), badge)
+        } else {
+            val h = (image.width * 0.34f).coerceIn(dp(15).toFloat(), dp(21).toFloat())
+            BadgeArt.draw(canvas, context, min(image.right + h * 0.22f, width.toFloat()), max(image.top - h * 0.22f, 0f), h, badge)
+        }
     }
 }
 

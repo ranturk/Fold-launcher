@@ -270,10 +270,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         applyStatusBar()
         (orb as? JarvisOrbView)?.onResume()
         UpdateChecker.maybeCheck(this)
+        NotifyMotion.visible = true
+        NotifyMotion.flush()
     }
 
     override fun onPause() {
         super.onPause()
+        NotifyMotion.visible = false
         (orb as? JarvisOrbView)?.onPause()
         cancelTransient()
     }
@@ -342,7 +345,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 Badges.enabled = Prefs.bool(this, "badges", true)
                 Badges.refresh()
             }
-            key == "canvas_home" || key == "dock_side" -> needsRecreate = true
+            key == "canvas_home" || key == "dock_side" || key == "badge_style" -> needsRecreate = true
             key == "icon_pack" -> {
                 IconPack.reset()
                 repo.clearIcons()
@@ -864,6 +867,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             Item.FLASH -> FlashlightButton(this).apply {
                 setOnLongClickListener { holdThenEdit(it, item, index); true }
             }
+            Item.CLEAN -> CleanTile(this).apply {
+                on = cleaned
+                onTap = { setCleaned(!cleaned) }
+                setOnLongClickListener { holdThenEdit(it, item, index); true }
+            }
             Item.MAIL -> MailCard(
                 this, repo, (item.key ?: "com.microsoft.office.outlook").substringBefore('|'),
                 item.style, item.key?.split('|')?.getOrNull(1)?.ifBlank { null }, item.title,
@@ -1074,6 +1082,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         // Grouped so the list stays short: pick a category, then the widget.
         val controls = listOf(
             opt("Flashlight") { place(Item(Item.FLASH), 1, 2) },
+            opt("Clean screen button") { place(Item(Item.CLEAN), 1, 2) },
             opt("Brightness slider") { place(Item(Item.BRIGHT), 1, 3) },
             opt("Volume slider") { place(Item(Item.VOLUME), 1, 3) },
             opt("Wi‑Fi") {
@@ -2759,7 +2768,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             saveAndRefresh()
         }, onRename = {
             renameDialog(item.title ?: "Folder") { item.title = it; saveAndRefresh() }
-        })
+        }, design = item.style?.takeIf { it.startsWith("card|") }?.let { CardArt.Style.parse(it).design })
     }
 
     override fun openTrayFolder(id: String) {
@@ -2776,7 +2785,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         })
     }
 
-    private fun openFolderDialog(title: String, ref: FolderRef, onRename: () -> Unit) {
+    private fun openFolderDialog(title: String, ref: FolderRef, onRename: () -> Unit, design: String? = null) {
         closeFolderOverlay()
         popup?.dismiss()
         val fcols = 4
@@ -2789,7 +2798,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             isClickable = true
             setOnClickListener { closeFolderOverlay() }
         }
-        val cardBg = rounded(FolderStyle.cardColor(this), dp(28).toFloat())
+        val cardBg = rounded(FolderStyle.cardColor(this), dp(28).toFloat()).also { FolderStyle.paint(this, it, design) }
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg
@@ -2812,7 +2821,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 onRename()
             }
         }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        val stylePanel = folderStylePanel(cardBg)
+        val stylePanel = folderStylePanel(cardBg, design)
         stylePanel.visibility = View.GONE
         header.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_palette)
@@ -2918,35 +2927,58 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private var folderStyleChanged = false
 
     /** Colour swatches and a transparency slider for folders; changes show live on the open folder. */
-    private fun folderStylePanel(cardBg: GradientDrawable): View {
+    private fun folderStylePanel(cardBg: GradientDrawable, design: String?): View {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), 0, dp(8), dp(12))
         }
-        val swatches = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        val views = ArrayList<View>()
+        val sp = Prefs.sp(this)
+        val views = ArrayList<Pair<View, Int?>>()
         fun mark() {
             val cur = FolderStyle.rgb(this)
-            FolderStyle.COLORS.forEachIndexed { i, (_, rgb) ->
-                (views[i].background as GradientDrawable).setStroke(dp(if (rgb == cur) 3 else 1), if (rgb == cur) Color.WHITE else 0x40FFFFFF)
+            val match = FolderStyle.match(this)
+            views.forEach { (v, rgb) ->
+                val sel = if (rgb == null) match else !match && rgb == cur
+                (v.background as GradientDrawable).setStroke(dp(if (sel) 3 else 1), if (sel) Color.WHITE else 0x40FFFFFF)
+                v.animate().scaleX(if (sel) 1.12f else 1f).scaleY(if (sel) 1.12f else 1f).setDuration(160).start()
             }
+        }
+        fun apply() {
+            FolderStyle.paint(this, cardBg, design)
+            folderStyleChanged = true
+            mark()
+        }
+        // First swatch: match the folder card's own colours.
+        val swatches = ArrayList<View>()
+        swatches += View(this).apply {
+            val cols = CardArt.colors(design ?: "Sunset")
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(cols[0] or 0xFF000000.toInt(), cols[1] or 0xFF000000.toInt())).apply { shape = GradientDrawable.OVAL }
+            contentDescription = "Match the folder card"
+            setOnClickListener { sp.edit().putBoolean("folder_match", true).apply(); apply() }
+            views += this to null
         }
         FolderStyle.COLORS.forEach { (name, rgb) ->
-            val v = View(this).apply {
+            swatches += View(this).apply {
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFF000000.toInt() or rgb) }
                 contentDescription = name
-                setOnClickListener {
-                    Prefs.sp(this@LauncherActivity).edit().putInt("folder_color", rgb).apply()
-                    cardBg.setColor(FolderStyle.cardColor(this@LauncherActivity))
-                    folderStyleChanged = true
-                    mark()
-                }
+                setOnClickListener { sp.edit().putInt("folder_color", rgb).putBoolean("folder_match", false).apply(); apply() }
+                views += this to rgb
             }
-            views.add(v)
-            swatches.addView(v, LinearLayout.LayoutParams(dp(30), dp(30)).apply { setMargins(dp(4), 0, dp(4), 0) })
         }
+        // Two tidy rows of swatches.
+        val perRow = (swatches.size + 1) / 2
+        swatches.chunked(perRow).forEach { rowViews ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            rowViews.forEach { row.addView(it, LinearLayout.LayoutParams(dp(28), dp(28)).apply { setMargins(dp(4), dp(5), dp(4), dp(5)) }) }
+            col.addView(row)
+        }
+        col.addView(TextView(this).apply {
+            text = if (design != null) "First colour matches this folder card" else "First colour matches each folder card"
+            textSize = 12f; gravity = Gravity.CENTER
+            setTextColor(0x80FFFFFF.toInt())
+            setPadding(0, dp(4), 0, 0)
+        })
         mark()
-        col.addView(swatches)
         col.addView(TextView(this).apply {
             text = "Transparency"
             textSize = 13f
@@ -2962,7 +2994,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 override fun onProgressChanged(sb: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
                     if (!fromUser) return
                     Prefs.sp(this@LauncherActivity).edit().putInt("folder_opacity", 100 - p).apply()
-                    cardBg.setColor(FolderStyle.cardColor(this@LauncherActivity))
+                    FolderStyle.paint(this@LauncherActivity, cardBg, design)
                     folderStyleChanged = true
                 }
                 override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
@@ -3041,9 +3073,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     // ---- Clean screen: widgets flow off the screen and back (two-finger swipe, or the long-press menu).
     private var cleaned = false
 
-    override fun onTwoFingerSwipe(up: Boolean) {
+    /** Pinch out clears the screen, pinch in brings everything back. */
+    override fun onPinch(out: Boolean) {
         if (resizeFrame != null || drag != null) return
-        if (up && !cleaned) setCleaned(true) else if (!up && cleaned) setCleaned(false) else setCleaned(!cleaned)
+        if (out && !cleaned) setCleaned(true) else if (!out && cleaned) setCleaned(false)
     }
 
     private fun setCleaned(on: Boolean) {
@@ -3051,7 +3084,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         cleaned = on
         val h = root.height.toFloat()
         val ease = android.view.animation.PathInterpolator(0.4f, 0f, 0.2f, 1f)
-        val kids = (0 until cl.childCount).map { cl.getChildAt(it) }.sortedBy { it.top + it.left / 4 }
+        val all = (0 until cl.childCount).map { cl.getChildAt(it) }
+        all.filterIsInstance<CleanTile>().forEach { it.on = on }
+        val kids = all.filter { it !is CleanTile }.sortedBy { it.top + it.left / 4 }
         kids.forEachIndexed { i, v ->
             v.animate().cancel()
             if (on) {

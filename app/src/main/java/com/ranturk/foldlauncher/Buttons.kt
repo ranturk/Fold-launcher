@@ -4,7 +4,11 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
@@ -75,6 +79,9 @@ open class ToggleBubble(ctx: Context, private val icon: Drawable?, private val o
         return true
     }
 }
+
+/** Clears the screen (everything else floats away) and brings it all back. Stays put itself. */
+class CleanTile(ctx: Context) : ToggleBubble(ctx, ctx.getDrawable(R.drawable.ic_sparkle)?.mutate(), 0xFF8E7CF0.toInt(), 0xFF2A2D33.toInt())
 
 /** Flashlight on/off. */
 class FlashlightButton(ctx: Context) : ToggleBubble(ctx, ctx.getDrawable(R.drawable.ic_flash)?.mutate(), 0xFFF2B33D.toInt(), 0xFF2A2D33.toInt()) {
@@ -611,12 +618,12 @@ class TileBadge(private val view: View, private val keys: () -> List<String>) {
     }
 
     private fun pulse() {
-        NotifyMotion.play(view)
-        if (NotifyMotion.mode(view.context) == "none") return
-        ValueAnimator.ofFloat(1f, 0f).apply {
-            duration = 1400
-            addUpdateListener { glow = it.animatedValue as Float; view.invalidate() }
-            start()
+        NotifyMotion.play(view) {
+            if (NotifyMotion.mode(view.context) != "none") ValueAnimator.ofFloat(1f, 0f).apply {
+                duration = 1400
+                addUpdateListener { glow = it.animatedValue as Float; view.invalidate() }
+                start()
+            }
         }
     }
 
@@ -636,18 +643,10 @@ class TileBadge(private val view: View, private val keys: () -> List<String>) {
             p.style = Paint.Style.FILL
         }
         if (count <= 0 || !Badges.enabled) return
-        val t = if (count > 99) "99+" else "$count"
-        p.textSize = 12 * d
-        p.typeface = android.graphics.Typeface.DEFAULT_BOLD
-        val bh = 22 * d
-        val bw = maxOf(bh, p.measureText(t) + 14 * d)
-        val right = w - 6 * d
-        val top = 6 * d
-        p.color = 0xFFE5484D.toInt()
-        c.drawRoundRect(right - bw, top, right, top + bh, bh / 2, bh / 2, p)
-        p.color = Color.WHITE
-        p.textAlign = Paint.Align.CENTER
-        c.drawText(t, right - bw / 2, top + bh / 2 - (p.descent() + p.ascent()) / 2, p)
+        // Tucked inside the card's rounded corner rather than hanging off the edge.
+        val r = tileRadius(view, w, h)
+        val inset = maxOf(9 * d, r * 0.36f)
+        BadgeArt.draw(c, view.context, w - inset, inset, 20 * d, count)
     }
 }
 
@@ -853,7 +852,26 @@ class VolumePill(ctx: Context, colorName: String? = null) : SliderPill(ctx, colo
 object NotifyMotion {
     fun mode(c: Context) = Prefs.sp(c).getString("notify_motion", "pulse") ?: "pulse"
 
-    fun play(v: View) {
+    /** True while the home screen is in front. Set by the activity. */
+    var visible = false
+    private val pending = java.util.Collections.newSetFromMap(java.util.WeakHashMap<View, Boolean>())
+    private val extras = java.util.WeakHashMap<View, () -> Unit>()
+
+    /** Plays the motion now if you can see it, otherwise saves it for when you come back home. */
+    fun play(v: View, extra: (() -> Unit)? = null) {
+        if (extra != null) extras[v] = extra
+        if (!visible || !v.isShown) { pending += v; return }
+        run(v)
+    }
+
+    /** Called when the home screen comes back: everything that got something new moves, one after another. */
+    fun flush() {
+        val list = pending.toList(); pending.clear()
+        list.filter { it.isAttachedToWindow }.forEachIndexed { i, v -> v.postDelayed({ run(v) }, 380L + i * 140L) }
+    }
+
+    private fun run(v: View) {
+        extras.remove(v)?.invoke()
         val d = v.resources.displayMetrics.density
         when (mode(v.context)) {
             "wiggle" -> android.animation.ObjectAnimator.ofFloat(v, "rotation", 0f, -6f, 6f, -5f, 5f, -3f, 3f, 0f).apply {
@@ -866,6 +884,63 @@ object NotifyMotion {
                 v.animate().scaleX(1f).scaleY(1f).setDuration(320).setInterpolator(android.view.animation.OvershootInterpolator(2f)).start()
             }.start()
             else -> {}
+        }
+    }
+}
+
+/** One polished badge look shared by tiles, cards and app icons. Style from the "badge_style" setting. */
+object BadgeArt {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    fun style(c: Context) = Prefs.sp(c).getString("badge_style", "capsule") ?: "capsule"
+
+    /**
+     * Draws a badge whose top-right corner sits at (right, top). [h] is the height. Returns nothing;
+     * dot style ignores the number.
+     */
+    fun draw(c: Canvas, ctx: Context, right: Float, top: Float, h: Float, count: Int) {
+        if (count <= 0) return
+        val d = ctx.resources.displayMetrics.density
+        val t = if (count > 99) "99+" else "$count"
+        p.reset(); p.isAntiAlias = true
+        p.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        when (style(ctx)) {
+            "dot" -> {
+                val r = h * 0.3f
+                val cx = right - r; val cy = top + r
+                p.setShadowLayer(3 * d, 0f, 1 * d, 0x55000000)
+                p.color = 0xFFFF453A.toInt()
+                c.drawCircle(cx, cy, r, p)
+                p.clearShadowLayer()
+            }
+            "glass" -> {
+                p.textSize = h * 0.56f
+                val dot = h * 0.34f
+                val w = dot + 5 * d + p.measureText(t) + h * 0.7f
+                val rect = RectF(right - w, top, right, top + h)
+                p.color = 0x8C101216.toInt()
+                c.drawRoundRect(rect, h / 2, h / 2, p)
+                p.style = Paint.Style.STROKE; p.strokeWidth = 0.8f * d; p.color = 0x40FFFFFF
+                c.drawRoundRect(rect, h / 2, h / 2, p)
+                p.style = Paint.Style.FILL
+                p.color = 0xFFFF453A.toInt()
+                c.drawCircle(rect.left + h * 0.35f + dot / 2, rect.centerY(), dot / 2, p)
+                p.color = Color.WHITE; p.textAlign = Paint.Align.LEFT
+                c.drawText(t, rect.left + h * 0.35f + dot + 5 * d, rect.centerY() - (p.descent() + p.ascent()) / 2, p)
+            }
+            else -> {
+                p.textSize = h * 0.6f
+                val w = maxOf(h, p.measureText(t) + h * 0.62f)
+                val rect = RectF(right - w, top, right, top + h)
+                p.setShadowLayer(4 * d, 0f, 1.5f * d, 0x4D000000)
+                p.shader = LinearGradient(0f, rect.top, 0f, rect.bottom, 0xFFFF6B60.toInt(), 0xFFE8352B.toInt(), Shader.TileMode.CLAMP)
+                c.drawRoundRect(rect, h / 2, h / 2, p)
+                p.clearShadowLayer(); p.shader = null
+                // Soft top highlight, like glass catching the light.
+                p.color = 0x33FFFFFF
+                c.drawRoundRect(rect.left + h * 0.18f, rect.top + h * 0.08f, rect.right - h * 0.18f, rect.top + h * 0.42f, h * 0.2f, h * 0.2f, p)
+                p.color = Color.WHITE; p.textAlign = Paint.Align.CENTER
+                c.drawText(t, rect.centerX(), rect.centerY() - (p.descent() + p.ascent()) / 2, p)
+            }
         }
     }
 }

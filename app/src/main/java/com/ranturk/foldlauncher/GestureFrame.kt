@@ -22,7 +22,7 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
         /** A view that should receive the rest of the current touch (edit mode taking over a long-press). */
         fun handoff(): View? = null
         /** Two fingers swiped up or down anywhere. */
-        fun onTwoFingerSwipe(up: Boolean) {}
+        fun onPinch(out: Boolean) {}
         fun onItemDrag(action: Int, x: Float, y: Float)
         fun onQuickTap(x: Float, y: Float)
     }
@@ -71,10 +71,10 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
     private var twoActive = false
     private var twoY = 0f
 
-    private fun avgY(ev: MotionEvent): Float {
-        var t = 0f
-        for (i in 0 until ev.pointerCount) t += ev.getY(i)
-        return t / ev.pointerCount
+    /** Distance between the first two fingers. */
+    private fun span(ev: MotionEvent): Float {
+        if (ev.pointerCount < 2) return 0f
+        return kotlin.math.hypot(ev.getX(0) - ev.getX(1), ev.getY(0) - ev.getY(1))
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -86,11 +86,12 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
             MotionEvent.ACTION_POINTER_DOWN -> {
                 multi = true
                 abortSwipe()
-                if (ev.pointerCount == 2) { twoActive = true; twoY = avgY(ev) }
+                if (ev.pointerCount == 2) { twoActive = true; twoY = span(ev) }
             }
             MotionEvent.ACTION_MOVE -> if (twoActive && ev.pointerCount >= 2) {
-                val dy = avgY(ev) - twoY
-                if (kotlin.math.abs(dy) > resources.displayMetrics.density * 90) {
+                // Pinch: fingers spreading apart (out) or coming together (in).
+                val dy = span(ev) - twoY
+                if (twoY > 0f && kotlin.math.abs(dy) > resources.displayMetrics.density * 70) {
                     twoActive = false
                     removeCallbacks(lpRun)
                     val cancel = MotionEvent.obtain(ev)
@@ -100,7 +101,7 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
                     cancelling = false
                     cancel.recycle()
                     abortSwipe()
-                    callback?.onTwoFingerSwipe(dy < 0)
+                    callback?.onPinch(dy > 0)
                     return true
                 }
             }

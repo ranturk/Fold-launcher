@@ -53,6 +53,7 @@ class Item(
         const val BT = "bt"
         const val FLIPCLOCK = "flipclock"
         const val DESKCAL = "deskcal"
+        const val CLEAN = "clean"
         const val MAIL = "mail"
         val CARDS = setOf(WIDGET, MEDIA, INBOX, CALENDAR, WEATHER, HA, HALIGHTS)
 
