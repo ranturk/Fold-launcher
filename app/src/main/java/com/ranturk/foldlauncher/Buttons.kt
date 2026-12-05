@@ -48,9 +48,10 @@ open class ToggleBubble(ctx: Context, private val icon: Drawable?, private val o
 
     override fun onDraw(c: Canvas) {
         val i = dp(3).toFloat()
-        val r = min(width, height) / 2f - i
+        val r = tileRadius(this, width.toFloat(), height.toFloat())
         p.color = blend(offColor, onColor, mix)
         c.drawRoundRect(i, i, width - i, height - i, r, r, p)
+        drawGloss(c, this, i, width.toFloat(), height.toFloat(), r)
         val s = (min(width, height) * 0.42f).toInt()
         icon?.let {
             it.setTint(blend(0xFFB8BEC8.toInt(), Color.WHITE, mix))
@@ -304,9 +305,10 @@ class AlarmButton(ctx: Context) : View(ctx) {
         val next = context.getSystemService(android.app.AlarmManager::class.java)?.nextAlarmClock
         val on = next != null
         val i = dp(3).toFloat()
-        val r = min(width, height) / 2f - i
+        val r = tileRadius(this, width.toFloat(), height.toFloat())
         p.color = if (on) 0xFF5B4BD6.toInt() else 0xFF2A2D33.toInt()
         c.drawRoundRect(i, i, width - i, height - i, r, r, p)
+        drawGloss(c, this, i, width.toFloat(), height.toFloat(), r)
         val m = min(width, height)
         val tall = height > width * 1.3f
         val s = (m * if (tall) 0.38f else 0.32f).toInt()
@@ -404,9 +406,10 @@ class ShortcutButton(ctx: Context, private val repo: AppRepository, private val 
 
     override fun onDraw(c: Canvas) {
         val i = dp(3).toFloat()
-        val r = min(width, height) / 2f - i
+        val r = tileRadius(this, width.toFloat(), height.toFloat())
         p.color = color
         c.drawRoundRect(i, i, width - i, height - i, r, r, p)
+        drawGloss(c, this, i, width.toFloat(), height.toFloat(), r)
         val m = min(width, height)
         val s = (m * if (mono != null) 0.9f else 0.55f).toInt()
         val d = mono ?: icon ?: return
@@ -474,4 +477,13 @@ class LogoTile(ctx: Context, private val repo: AppRepository, private val key: S
         }
         return true
     }
+}
+
+/** Same corner as folder cards and other widgets, plus a soft top gloss. */
+fun tileRadius(v: View, w: Float, h: Float) = min(v.resources.displayMetrics.density * 28f, min(w, h) * 0.28f)
+
+fun drawGloss(c: Canvas, v: View, i: Float, w: Float, h: Float, r: Float) {
+    val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    p.shader = android.graphics.LinearGradient(0f, i, 0f, h * 0.55f, 0x26FFFFFF, 0x00FFFFFF, android.graphics.Shader.TileMode.CLAMP)
+    c.drawRoundRect(i, i, w - i, h - i, r, r, p)
 }

@@ -372,6 +372,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             root.addView(dock, FrameLayout.LayoutParams(MATCH, dockH, Gravity.BOTTOM))
         }
         buildDock()
+        if (dockSide == "none") dock.visibility = View.GONE
 
         dropZone = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -588,6 +589,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         return when (dockSide) {
             "left" -> x <= dl[0] + dock.width && y >= dl[1] && y <= dl[1] + dock.height
             "right" -> x >= dl[0] && y >= dl[1] && y <= dl[1] + dock.height
+            "none" -> false
             else -> y >= dl[1]
         }
     }
@@ -3358,6 +3360,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     override fun onPanelMoved(t: Float, trayOffset: Float, h: Float) {
         // The dock rides up with the sheet, revealing the tray underneath it.
         val openness = if (h > 0f) (1f - t / h).coerceIn(0f, 1f) else 0f
+        if (dockSide == "none") return
         if (sideDock) {
             // Side dock stays put and fades only while the drawer sheet is actually coming up.
             dock.translationY = 0f

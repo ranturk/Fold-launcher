@@ -89,9 +89,10 @@ class VpnTile(ctx: Context, private val repo: AppRepository) : View(ctx) {
     /** Square / tall: just ExpressVPN-style power symbol, green when connected, red when not. */
     private fun drawCompact(c: Canvas) {
         val i = dp(3).toFloat()
-        val r = min(width, height) / 2f - i
+        val r = tileRadius(this, width.toFloat(), height.toFloat())
         p.color = if (vpnOn) 0xFF2BB673.toInt() else 0xFFDA3B3B.toInt()
         c.drawRoundRect(i, i, width - i, height - i, r, r, p)
+        drawGloss(c, this, i, width.toFloat(), height.toFloat(), r)
         val cx = width / 2f
         val cy = height / 2f
         val ir = min(width, height) * 0.2f
