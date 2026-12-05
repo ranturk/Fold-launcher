@@ -33,9 +33,18 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Small home-screen tile with the Home Assistant mark. Tap opens the Home panel. */
-class HaHomeTile(ctx: Context) : View(ctx) {
+class HaHomeTile(ctx: Context, private val live: Boolean = false) : View(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private var lightsOn = -1
+    // Live status (style "live"): lock and thermostat at a glance.
+    private var lockName: String? = null
+    private var locked: Boolean? = null
+    private var tempNow: Double = Double.NaN
+    private var tempSet: Double = Double.NaN
+    private var hvac: String = ""
+    private val bulb = ctx.getDrawable(R.drawable.ic_bulb)?.mutate()
+    private val lockIcon = ctx.getDrawable(R.drawable.ic_lock)?.mutate()
+    private val thermo = ctx.getDrawable(R.drawable.ic_thermo)?.mutate()
     private val main = Handler(Looper.getMainLooper())
     private val poll = object : Runnable {
         override fun run() { refresh(); main.postDelayed(this, 60_000) }
@@ -51,10 +60,22 @@ class HaHomeTile(ctx: Context) : View(ctx) {
         if (!HomeAssistant.configured(context)) return
         Thread {
             val arr = try { JSONArray(HomeAssistant.get(context, "/api/states") ?: "[]") } catch (e: Exception) { JSONArray() }
-            val n = (0 until arr.length()).map { arr.getJSONObject(it) }
-                .count { it.optString("entity_id").startsWith("light.") && it.optString("state") == "on" &&
-                    !Regex("(?i)segment\\s*\\d+").containsMatchIn(it.optJSONObject("attributes")?.optString("friendly_name") ?: "") }
-            main.post { lightsOn = n; invalidate() }
+            val all = (0 until arr.length()).map { arr.getJSONObject(it) }
+            val n = all.count { it.optString("entity_id").startsWith("light.") && it.optString("state") == "on" &&
+                !Regex("(?i)segment\\s*\\d+").containsMatchIn(it.optJSONObject("attributes")?.optString("friendly_name") ?: "") }
+            val lock = all.filter { it.optString("entity_id").startsWith("lock.") }
+                .let { l -> l.firstOrNull { (it.optJSONObject("attributes")?.optString("friendly_name") ?: "").contains("front", true) } ?: l.firstOrNull() }
+            val climate = all.firstOrNull { it.optString("entity_id").startsWith("climate.") }
+            main.post {
+                lightsOn = n
+                lockName = lock?.optJSONObject("attributes")?.optString("friendly_name")
+                locked = lock?.let { it.optString("state") == "locked" }
+                val a = climate?.optJSONObject("attributes")
+                tempNow = a?.optDouble("current_temperature", Double.NaN) ?: Double.NaN
+                tempSet = a?.optDouble("temperature", Double.NaN) ?: Double.NaN
+                hvac = a?.optString("hvac_action", climate.optString("state")) ?: ""
+                invalidate()
+            }
         }.start()
     }
 
@@ -67,6 +88,7 @@ class HaHomeTile(ctx: Context) : View(ctx) {
         c.drawRoundRect(i, i, w - i, h - i, r, r, p)
         p.shader = null
         drawGloss(c, this, i, w, h, r)
+        if (live) { drawLive(c, w, h, d); return }
         HomeDashboard.drawHaMark(c, w / 2f, h / 2f - (if (lightsOn > 0) h * 0.06f else 0f), min(w, h) * 0.5f, p, d)
         if (lightsOn > 0) {
             p.color = Color.WHITE; p.textAlign = Paint.Align.CENTER
@@ -74,6 +96,59 @@ class HaHomeTile(ctx: Context) : View(ctx) {
             c.drawText("$lightsOn on", w / 2f, h - h * 0.12f, p)
             p.typeface = Typeface.DEFAULT
         }
+    }
+
+    /** Live layout: small mark + "Home", then lights / front door / thermostat rows (or chips when short). */
+    private fun drawLive(c: Canvas, w: Float, h: Float, d: Float) {
+        val pad = 14 * d
+        val markS = min(22 * d, h * 0.16f)
+        HomeDashboard.drawHaMark(c, pad + markS / 2, pad + markS / 2, markS, p, d)
+        p.color = Color.WHITE; p.textAlign = Paint.Align.LEFT; p.typeface = Typeface.DEFAULT_BOLD
+        p.textSize = min(15 * d, h * 0.12f)
+        c.drawText("Home", pad + markS + 8 * d, pad + markS / 2 - (p.descent() + p.ascent()) / 2, p)
+        val lockCol = when (locked) { true -> 0xFF7CF2B5.toInt(); false -> 0xFFFFB199.toInt(); null -> 0xCCFFFFFF.toInt() }
+        val rows = listOf(
+            Triple(bulb, if (lightsOn < 0) "…" else if (lightsOn == 0) "Lights off" else if (lightsOn == 1) "1 light on" else "$lightsOn lights on",
+                if (lightsOn > 0) 0xFFFFE08A.toInt() else 0xCCFFFFFF.toInt()),
+            Triple(lockIcon, when (locked) { true -> "Locked"; false -> "Unlocked"; null -> "No lock" }, lockCol),
+            Triple(thermo, if (tempNow.isNaN()) "No thermostat" else "${tempNow.roundToInt()}°" + (if (!tempSet.isNaN()) "  →  ${tempSet.roundToInt()}°" else ""),
+                when { hvac.contains("heat") -> 0xFFFFC09A.toInt(); hvac.contains("cool") -> 0xFFA9D8FF.toInt(); else -> 0xCCFFFFFF.toInt() }),
+        )
+        val top = pad + markS + 8 * d
+        val avail = h - top - pad
+        if (avail / 3 >= 22 * d && w > 120 * d) {
+            // Stacked rows
+            val rowH = min(avail / 3, 34 * d)
+            rows.forEachIndexed { idx, (ic, text, col) ->
+                val cy = top + rowH * idx + rowH / 2
+                val s = (rowH * 0.55f).toInt()
+                ic?.setTint(col)
+                ic?.setBounds(pad.toInt(), (cy - s / 2).toInt(), (pad + s).toInt(), (cy + s / 2).toInt())
+                ic?.draw(c)
+                p.typeface = if (idx == 0 && lightsOn > 0 || idx == 1 && locked == false) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                p.color = col; p.textSize = min(14 * d, rowH * 0.48f)
+                var t = text
+                while (t.length > 3 && p.measureText(t) > w - pad * 2 - s - 8 * d) t = t.dropLast(2) + "…"
+                c.drawText(t, pad + s + 8 * d, cy - (p.descent() + p.ascent()) / 2, p)
+            }
+        } else {
+            // Compact chips: icon over a short value
+            val cw = (w - pad * 2) / 3
+            val short = listOf(if (lightsOn > 0) "$lightsOn" else "Off", if (locked == true) "Locked" else if (locked == false) "Open" else "–",
+                if (tempNow.isNaN()) "–" else "${tempNow.roundToInt()}°")
+            rows.forEachIndexed { idx, (ic, _, col) ->
+                val cx = pad + cw * idx + cw / 2
+                val s = (min(cw, avail) * 0.4f).toInt()
+                val iy = top + avail * 0.2f
+                ic?.setTint(col)
+                ic?.setBounds((cx - s / 2).toInt(), iy.toInt(), (cx + s / 2).toInt(), (iy + s).toInt())
+                ic?.draw(c)
+                p.color = col; p.textAlign = Paint.Align.CENTER; p.typeface = Typeface.DEFAULT_BOLD
+                p.textSize = min(12 * d, cw * 0.22f)
+                c.drawText(short[idx], cx, iy + s + p.textSize * 1.3f, p)
+            }
+        }
+        p.typeface = Typeface.DEFAULT
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {

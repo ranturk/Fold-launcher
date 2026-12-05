@@ -784,7 +784,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 tile.setOnLongClickListener { holdThenEdit(it, item, index); true }
                 tile
             }
-            Item.HAHOME -> HaHomeTile(this).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
+            Item.HAHOME -> HaHomeTile(this, item.style == "live").apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
             Item.VOLUME -> VolumePill(this, item.style).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
             Item.BRIGHT -> BrightnessPill(this, item.style).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
             Item.HALIGHTS -> HaLightsCard(this).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
@@ -1022,6 +1022,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             opt("Flashlight button") { place(Item(Item.FLASH), 1, 2) },
             opt("Alarm button") { place(Item(Item.ALARM), 1, 2) },
             opt("Home Assistant (tap to open)") { place(Item(Item.HAHOME), 1, 1) },
+            opt("Home Assistant live status") { place(Item(Item.HAHOME, style = "live"), 2, 2) },
             opt("Home Assistant lights") { place(Item(Item.HALIGHTS), wide, 3) },
             opt("Brightness slider") { place(Item(Item.BRIGHT), 1, 3) },
             opt("Volume slider") { place(Item(Item.VOLUME), 1, 3) },
@@ -2097,6 +2098,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                                 sel.type in Item.CARDS -> styleMenu(sel)
                                 sel.type == Item.FOLDER && sel.style?.startsWith("card|") == true ->
                                     folderCardWizard(sel) { saveAndRefresh() }
+                                sel.type == Item.HAHOME -> menu("Home Assistant tile", listOf(
+                                    opt("Logo only") { sel.style = null; saveAndRefresh() },
+                                    opt("Live status (lights, lock, thermostat)") {
+                                        sel.style = "live"
+                                        saveAndRefresh()
+                                    },
+                                ))
                                 sel.type == Item.BRIGHT || sel.type == Item.VOLUME ->
                                     menu("Slider colour", PillColors.names.map { n -> opt(n) { sel.style = n; saveAndRefresh() } })
                                 sel.type == Item.LIVE -> menu("Bubble colour", listOf(
