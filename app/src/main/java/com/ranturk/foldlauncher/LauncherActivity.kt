@@ -756,7 +756,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val cl = CellLayout(this, colCount, hr)
         cl.listener = object : CellLayout.Listener {
             override fun onEmptyLongPress(cx: Int, cy: Int) = homeMenu(index, cx, cy)
-            override fun onDoubleTap() = lockScreen()
+            override fun onDoubleTap() { if (cleaned) setCleaned(false) else lockScreen() }
             override fun onChildLongPress(child: View) = itemLongPress(child, index)
         }
         val page = home.pages.getOrNull(index) ?: return cl
@@ -765,6 +765,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             val cell = if (item.type in Item.CARDS) cardFor(item, v) else v
             itemViews[item] = cell
             cl.addCell(cell, item.x, item.y, item.w, item.h)
+            // Rebuilt while the screen is cleared (e.g. after unlocking): stay hidden.
+            if (cleaned && cell !is CleanTile) { cell.alpha = 0f; cell.visibility = View.INVISIBLE }
         }
         return cl
     }
@@ -3088,7 +3090,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             if (cleanFace != null) return
             val f = CleanFace(this, repo,
                 onClock = { appMatching("clock")?.let { k -> repo.launch(k, root) } },
-                onCalendar = { appMatching("calendar")?.let { k -> repo.launch(k, root) } })
+                onCalendar = { appMatching("calendar")?.let { k -> repo.launch(k, root) } },
+                onDouble = { setCleaned(false) })
             root.addView(f, FrameLayout.LayoutParams(MATCH, MATCH).apply { topMargin = topInset + (root.height * 0.06f).toInt() })
             f.alpha = 0f; f.translationY = dp(40).toFloat(); f.scaleX = 0.96f; f.scaleY = 0.96f
             f.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setStartDelay(260).setDuration(600)

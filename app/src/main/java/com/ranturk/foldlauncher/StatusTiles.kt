@@ -436,7 +436,10 @@ class DeskCalendarCard(ctx: Context, private val onTap: () -> Unit) : View(ctx) 
 class CleanFace(
     ctx: Context, private val repo: AppRepository,
     private val onClock: () -> Unit, private val onCalendar: () -> Unit,
+    private val onDouble: () -> Unit,
 ) : View(ctx) {
+    private var pendingTap: Runnable? = null
+    private var lastUp = 0L
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val thin = Typeface.create("sans-serif-thin", Typeface.NORMAL)
     private val light = Typeface.create("sans-serif-light", Typeface.NORMAL)
@@ -718,15 +721,27 @@ class CleanFace(
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val app = appHits.firstOrNull { it.first.contains(e.x, e.y) }?.second
         val card = cards.lastOrNull { it.first.contains(e.x, e.y) }?.second
-        if (app == null && card == null) return false
+        if (e.actionMasked == MotionEvent.ACTION_DOWN && app == null && card == null) return false
         if (e.actionMasked == MotionEvent.ACTION_UP && e.eventTime - e.downTime < 400) {
-            performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
-            when {
-                app != null -> repo.launch(app, this)
-                card == "weather" -> if (needsLocation) (context as? Activity)?.requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), 79) else fetchWeather()
-                card == "clock" -> onClock()
-                card == "calendar" -> if (!calAllowed()) (context as? Activity)?.requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), 78) else onCalendar()
+            // Double tap anywhere brings the widgets back; a single tap waits a beat before acting.
+            if (pendingTap != null && e.eventTime - lastUp < 320) {
+                removeCallbacks(pendingTap); pendingTap = null
+                onDouble()
+                return true
             }
+            lastUp = e.eventTime
+            val r = Runnable {
+                pendingTap = null
+                performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+                when {
+                    app != null -> repo.launch(app, this)
+                    card == "weather" -> if (needsLocation) (context as? Activity)?.requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), 79) else fetchWeather()
+                    card == "clock" -> onClock()
+                    card == "calendar" -> if (!calAllowed()) (context as? Activity)?.requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), 78) else onCalendar()
+                }
+            }
+            pendingTap = r
+            postDelayed(r, 320)
         }
         return true
     }
