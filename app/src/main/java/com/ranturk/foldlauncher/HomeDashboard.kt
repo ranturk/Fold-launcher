@@ -319,8 +319,8 @@ object HomeDashboard {
             }.sortedWith(compareBy({ it.offline }, { it.name.lowercase() }))
             val switches = all.filter { o -> o.optString("entity_id").startsWith("switch.") &&
                 Regex("(?i)kitchen|dining|dinning|living").containsMatchIn(name(o)) &&
-                !Regex("(?i)child lock|purifier|music mode|^living room switch$").containsMatchIn(name(o)) }
-                .map { Light(name(it), "switch", listOf(it.optString("entity_id")), it.optString("state") == "on", 100, false) }
+                !Regex("(?i)child lock|purifier|music mode").containsMatchIn(name(o)) }
+                .map { Light(name(it).replace(Regex("(?i)^living room switch$"), "Living room light"), "switch", listOf(it.optString("entity_id")), it.optString("state") == "on", 100, false) }
                 .sortedBy { it.name.lowercase() }
             val onCount = (lights + switches).count { it.on }
             subtitle.text = when (onCount) { 0 -> "Everything is off"; 1 -> "1 light on"; else -> "$onCount lights on" }

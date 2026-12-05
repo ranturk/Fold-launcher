@@ -80,8 +80,8 @@ class HaLightsCard(ctx: Context) : FrameLayout(ctx) {
         }
         val switches = all.filter { o ->
             o.optString("entity_id").startsWith("switch.") && Regex("(?i)kitchen|dining|dinning|living").containsMatchIn(name(o)) &&
-                !Regex("(?i)child lock|purifier|music mode|^living room switch$").containsMatchIn(name(o))
-        }.map { Entry(name(it), "switch", listOf(it.optString("entity_id")), it.optString("state") == "on", 100, false) }
+                !Regex("(?i)child lock|purifier|music mode").containsMatchIn(name(o))
+        }.map { Entry(name(it).replace(Regex("(?i)^living room switch$"), "Living room light"), "switch", listOf(it.optString("entity_id")), it.optString("state") == "on", 100, false) }
         return (lights + switches).sortedBy { it.name.lowercase() }
     }
 
