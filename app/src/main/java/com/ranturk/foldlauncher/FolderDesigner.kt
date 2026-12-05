@@ -141,16 +141,23 @@ object CardArt {
 }
 
 /** A folder shown as its symbol: the whole widget is the icon. Tap opens the folder. */
-class FolderCard(ctx: Context, @Suppress("UNUSED_PARAMETER") repo: AppRepository, private val title: String, @Suppress("UNUSED_PARAMETER") apps: List<String>, style: String) : View(ctx) {
+class FolderCard(ctx: Context, @Suppress("UNUSED_PARAMETER") repo: AppRepository, private val title: String, private val apps: List<String>, style: String) : View(ctx) {
     private val st = CardArt.Style.parse(style)
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    /** Total notifications for every app in the folder. */
+    private val badge = TileBadge(this) { apps }
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); badge.attach() }
+    override fun onDetachedFromWindow() { badge.detach(); super.onDetachedFromWindow() }
 
     init {
         isClickable = true
         isLongClickable = true
     }
 
-    override fun onDraw(c: Canvas) = CardArt.draw(c, width.toFloat(), height.toFloat(), st, title, p, resources.displayMetrics.density)
+    override fun onDraw(c: Canvas) {
+        CardArt.draw(c, width.toFloat(), height.toFloat(), st, title, p, resources.displayMetrics.density)
+        badge.draw(c)
+    }
 
     override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
         when (e.actionMasked) {
