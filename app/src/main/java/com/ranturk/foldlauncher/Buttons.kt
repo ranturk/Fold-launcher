@@ -431,68 +431,6 @@ class ShortcutButton(ctx: Context, private val repo: AppRepository, private val 
     }
 }
 
-/** Designs for folder cards: two-colour gradients plus a frosted glass look. */
-object CardDesigns {
-    val names = listOf("Ocean", "Sunset", "Forest", "Royal", "Rose", "Midnight", "Gold", "Glass")
-    fun colors(name: String): IntArray = when (name) {
-        "Sunset" -> intArrayOf(0xFFFF7E5F.toInt(), 0xFFFEB47B.toInt())
-        "Forest" -> intArrayOf(0xFF134E5E.toInt(), 0xFF71B280.toInt())
-        "Royal" -> intArrayOf(0xFF4B3CC4.toInt(), 0xFF8E7CF0.toInt())
-        "Rose" -> intArrayOf(0xFFE96443.toInt(), 0xFF904E95.toInt())
-        "Midnight" -> intArrayOf(0xFF1F2124.toInt(), 0xFF3F4246.toInt())
-        "Gold" -> intArrayOf(0xFFB8860B.toInt(), 0xFFF2C14E.toInt())
-        "Glass" -> intArrayOf(0x4DFFFFFF, 0x26FFFFFF)
-        else -> intArrayOf(0xFF2B5876.toInt(), 0xFF4E4376.toInt())
-    }
-    val symbols = listOf(
-        "💰" to "Finance", "💬" to "Social", "💳" to "Payments", "🛒" to "Shopping", "🎮" to "Games",
-        "🏠" to "Home", "✈️" to "Travel", "🎵" to "Music", "🛠️" to "Tools", "📷" to "Photos",
-        "📚" to "Reading", "🍔" to "Food", "❤️" to "Health", "💼" to "Work", "⭐" to "Favorites",
-    )
-}
-
-/**
- * A folder shown as a designed card: big symbol, the folder's name, and its apps' icons along the
- * bottom. Tap opens the folder. Style is stored as "card|<symbol>|<design>".
- */
-class FolderCard(ctx: Context, repo: AppRepository, title: String, apps: List<String>, style: String) : FrameLayout(ctx) {
-    init {
-        val parts = style.split('|')
-        val symbol = parts.getOrNull(1) ?: "⭐"
-        val cols = CardDesigns.colors(parts.getOrNull(2) ?: "Ocean")
-        background = InsetDrawable(GradientDrawable(GradientDrawable.Orientation.TL_BR, cols).apply {
-            cornerRadius = dp(28).toFloat()
-            if (parts.getOrNull(2) == "Glass") setStroke(dp(1), 0x40FFFFFF)
-        }, dp(3))
-        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(14), dp(16), dp(14)) }
-        val sym = TextView(ctx).apply { text = symbol; textSize = 30f }
-        col.addView(sym)
-        col.addView(View(ctx), LinearLayout.LayoutParams(1, 0, 1f))
-        col.addView(TextView(ctx).apply {
-            text = title; textSize = 17f; typeface = android.graphics.Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
-            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
-            setShadowLayer(dp(3).toFloat(), 0f, dp(1).toFloat(), 0x40000000)
-        })
-        val icons = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        apps.take(5).forEachIndexed { i, k ->
-            icons.addView(ImageView(ctx).apply { setImageDrawable(repo.icon(k)) },
-                LinearLayout.LayoutParams(dp(24), dp(24)).apply { if (i > 0) marginStart = -dp(4) })
-        }
-        if (apps.size > 5) icons.addView(TextView(ctx).apply {
-            text = "+${apps.size - 5}"; textSize = 12f; setTextColor(0xDDFFFFFF.toInt())
-        }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
-        col.addView(icons, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
-        addView(col, LayoutParams(-1, -1))
-        // Scale the symbol with the card.
-        addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            val s = (minOf(width, height) * 0.2f / resources.displayMetrics.scaledDensity).coerceIn(20f, 56f)
-            if (kotlin.math.abs(sym.textSize / resources.displayMetrics.scaledDensity - s) > 1f) sym.post { sym.textSize = s }
-        }
-        isClickable = true
-        isLongClickable = true
-    }
-}
-
 /** An app as a pure logo tile: the app's own icon art filling a rounded card. Tap opens the app. */
 class LogoTile(ctx: Context, private val repo: AppRepository, private val key: String) : View(ctx) {
     private val adaptive: android.graphics.drawable.AdaptiveIconDrawable? = repo.adaptive(key)

@@ -2980,35 +2980,19 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
      * Editing an existing card keeps its apps and skips straight to the look.
      */
     private fun folderCardWizard(existing: Item?, done: (Item) -> Unit) {
-        fun pickLook(item: Item, after: () -> Unit) {
-            menu("Symbol", CardDesigns.symbols.map { (sym, label) ->
-                opt("$sym  $label") {
-                    menu("Design", CardDesigns.names.map { d ->
-                        opt(d) { item.style = "card|$sym|$d"; after() }
-                    })
-                }
-            })
-        }
         if (existing != null) {
-            pickLook(existing) { done(existing) }
+            FolderDesigner.design(this, repo, existing.title ?: "Folder", existing.style, existing.apps, false) { name, style, _ ->
+                existing.title = name
+                existing.style = style
+                done(existing)
+            }
             return
         }
-        labelDialog("", "Folder name") { name ->
+        FolderDesigner.design(this, repo, "", null, emptyList(), true) { name, style, apps ->
             val item = Item(Item.FOLDER, title = name)
-            pickLook(item) {
-                val all = repo.apps.keys.sortedBy { repo.label(it).lowercase() }
-                val labels = all.map { repo.label(it) }.toTypedArray()
-                val checked = BooleanArray(all.size)
-                AlertDialog.Builder(this)
-                    .setTitle("Apps in $name")
-                    .setMultiChoiceItems(labels, checked) { _, i, on -> checked[i] = on }
-                    .setPositiveButton("Create") { _, _ ->
-                        all.forEachIndexed { i, k -> if (checked[i]) item.apps.add(k) }
-                        done(item)
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
-            }
+            item.style = style
+            item.apps.addAll(apps)
+            done(item)
         }
     }
 
