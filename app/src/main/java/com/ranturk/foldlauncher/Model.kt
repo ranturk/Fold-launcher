@@ -49,6 +49,10 @@ class Item(
         const val BRIGHT = "bright"
         const val HAHOME = "hahome"
         const val VOLUME = "volume"
+        const val WIFI = "wifi"
+        const val BT = "bt"
+        const val FLIPCLOCK = "flipclock"
+        const val DESKCAL = "deskcal"
         const val MAIL = "mail"
         val CARDS = setOf(WIDGET, MEDIA, INBOX, CALENDAR, WEATHER, HA, HALIGHTS)
 

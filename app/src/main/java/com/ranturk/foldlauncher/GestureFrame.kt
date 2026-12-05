@@ -82,7 +82,12 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
         lastY = ev.y
         // Two-finger swipe (clear the screen / bring widgets back).
         when (ev.actionMasked) {
-            MotionEvent.ACTION_POINTER_DOWN -> if (ev.pointerCount == 2) { twoActive = true; twoY = avgY(ev) }
+            MotionEvent.ACTION_DOWN -> multi = false
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                multi = true
+                abortSwipe()
+                if (ev.pointerCount == 2) { twoActive = true; twoY = avgY(ev) }
+            }
             MotionEvent.ACTION_MOVE -> if (twoActive && ev.pointerCount >= 2) {
                 val dy = avgY(ev) - twoY
                 if (kotlin.math.abs(dy) > resources.displayMetrics.density * 90) {
@@ -94,6 +99,7 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
                     super.dispatchTouchEvent(cancel)
                     cancelling = false
                     cancel.recycle()
+                    abortSwipe()
                     callback?.onTwoFingerSwipe(dy < 0)
                     return true
                 }
@@ -160,6 +166,14 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
     private var vt: VelocityTracker? = null
 
     private var cancelling = false
+    /** Set once a second finger lands; single-finger swipes (drawer / notifications) stay off until all fingers lift. */
+    private var multi = false
+
+    private fun abortSwipe() {
+        // A drawer pull that had already started snaps back closed.
+        if (mode == DRAG) callback?.onDragEnd(resources.displayMetrics.density * 3000f)
+        if (mode != CONSUMED) mode = NONE
+    }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         if (cancelling) return false
@@ -196,7 +210,7 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
             MotionEvent.ACTION_MOVE -> {
                 vt?.addMovement(ev)
                 if (mode == NONE) detect(ev)
-                if (mode == DRAG) callback?.onDrag(ev.y - downY)
+                if (mode == DRAG && !multi) callback?.onDrag(ev.y - downY)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (mode == DRAG) {
@@ -212,6 +226,7 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
 
     private fun detect(ev: MotionEvent) {
         val cb = callback ?: return
+        if (multi || ev.pointerCount > 1) return
         if (!cb.canIntercept()) return
         val dx = ev.x - downX
         val dy = ev.y - downY

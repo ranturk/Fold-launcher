@@ -149,6 +149,57 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
     }
     private var folderOverlay: View? = null
+    /** The open folder's card and grid, so its apps can be rearranged by dragging inside it. */
+    private var folderCardView: View? = null
+    private var folderGrid: CellLayout? = null
+    private val folderCells = HashMap<String, View>()
+    private var folderReordered = false
+
+    private fun insideFolder(x: Float, y: Float): Boolean {
+        val c = folderCardView ?: return false
+        if (folderOverlay == null) return false
+        val r = viewRect(c)
+        return r.contains(x.toInt(), y.toInt())
+    }
+
+    /** Dragging an app inside its open folder: slide it to the spot under your finger. */
+    private fun folderReorder(d: Drag, x: Float, y: Float) {
+        val g = folderGrid ?: return
+        val ref = d.folder ?: return
+        val key = d.key ?: return
+        val loc = IntArray(2)
+        g.getLocationInWindow(loc)
+        val cw = g.width / 4f
+        val ch = if (g.rows > 0) g.height / g.rows.toFloat() else return
+        val col = ((x - loc[0]) / cw).toInt().coerceIn(0, 3)
+        val row = ((y - loc[1]) / ch).toInt().coerceIn(0, g.rows - 1)
+        val shown = ref.apps.filter { folderCells.containsKey(it) }.toMutableList()
+        val target = (row * 4 + col).coerceIn(0, shown.size - 1)
+        val from = shown.indexOf(key)
+        if (from < 0 || from == target) return
+        shown.removeAt(from)
+        shown.add(target, key)
+        // Keep any hidden/uninstalled entries at the end, in their old order.
+        val rest = ref.apps.filter { it !in shown }
+        ref.apps.clear(); ref.apps.addAll(shown + rest)
+        folderReordered = true
+        shown.forEachIndexed { i, k ->
+            val v = folderCells[k] ?: return@forEachIndexed
+            val lp = v.layoutParams as? CellLayout.LP ?: return@forEachIndexed
+            if (lp.cx != i % 4 || lp.cy != i / 4) {
+                val ox = v.left; val oy = v.top
+                lp.cx = i % 4; lp.cy = i / 4
+                v.post {
+                    v.translationX = (ox - v.left).toFloat(); v.translationY = (oy - v.top).toFloat()
+                    v.animate().translationX(0f).translationY(0f).setDuration(220).start()
+                }
+            }
+        }
+        g.requestLayout()
+        performHaptic()
+    }
+
+    private fun performHaptic() = root.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
     private var mediaSheet: MediaSheet? = null
     private var nowPlaying: NowPlayingCard? = null
     private var nowPlayingShown = false
@@ -763,6 +814,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             Item.WIDGET -> {
                 val w = widgets.viewFor(item.widgetId) ?: return null
                 (w.parent as? ViewGroup)?.removeView(w)
+                // Optional: tapping the widget opens an app of your choice (e.g. Calendar or Clock).
+                val tapKey = item.title?.takeIf { it.startsWith("tap:") }?.removePrefix("tap:")
+                (w as? LauncherWidgetView)?.tapOverride = tapKey?.takeIf { repo.apps.containsKey(it) }?.let { k -> { repo.launch(k, w) } }
                 w.setOnLongClickListener { holdThenEdit(it, item, index); true }
                 w
             }
@@ -784,6 +838,12 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 tile.setOnLongClickListener { holdThenEdit(it, item, index); true }
                 tile
             }
+            Item.WIFI -> WifiTile(this).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
+            Item.BT -> BluetoothTile(this).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
+            Item.FLIPCLOCK -> FlipClockCard(this) { appMatching("clock")?.let { k -> repo.launch(k, root) } }
+                .apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
+            Item.DESKCAL -> DeskCalendarCard(this) { appMatching("calendar")?.let { k -> repo.launch(k, root) } }
+                .apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
             Item.HAHOME -> HaHomeTile(this, item.style == "live").apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
             Item.VOLUME -> VolumePill(this, item.style).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
             Item.BRIGHT -> BrightnessPill(this, item.style).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
@@ -1016,6 +1076,14 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             opt("Flashlight") { place(Item(Item.FLASH), 1, 2) },
             opt("Brightness slider") { place(Item(Item.BRIGHT), 1, 3) },
             opt("Volume slider") { place(Item(Item.VOLUME), 1, 3) },
+            opt("Wi‑Fi") {
+                place(Item(Item.WIFI), 2, 1)
+                askPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+            },
+            opt("Bluetooth") {
+                place(Item(Item.BT), 2, 1)
+                askPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
+            },
             opt("VPN button") { place(Item(Item.VPN), 1, 2) },
             opt("VPN card (wide)") { place(Item(Item.VPN), wide, 1) },
             opt("Media player") { place(Item(Item.MEDIA), wide, 1) },
@@ -1026,6 +1094,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 askPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)
             },
             opt("Calendar") { place(Item(Item.CALENDAR), wide, 2) },
+            opt("Flip clock (opens Clock)") { place(Item(Item.FLIPCLOCK), wide, 2) },
+            opt("Desk calendar (opens Calendar)") { place(Item(Item.DESKCAL), wide, 2) },
             opt("Alarm") { place(Item(Item.ALARM), 1, 2) },
         )
         val email = listOf(
@@ -1510,7 +1580,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             if (hypot(x - d.startX, y - d.startY) < slop) return
             d.moved = true
             popup?.dismiss()
-            if (d.src == DragSrc.FOLDER) {
+            if (d.src == DragSrc.FOLDER && insideFolder(x, y)) {
+                // Starting a rearrange inside the open folder.
+            } else if (d.src == DragSrc.FOLDER) {
                 closeFolderOverlay()
                 if (d.folder?.inDrawer == true) {
                     d.homeMode = true
@@ -1521,6 +1593,12 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
         d.float.x = x - d.offX
         d.float.y = y - d.offY
+        if (d.src == DragSrc.FOLDER && folderOverlay != null) {
+            if (insideFolder(x, y)) { folderReorder(d, x, y); return }
+            // Dragged out of the folder: carry on as a normal drag to the home screen.
+            closeFolderOverlay()
+            if (d.folder?.inDrawer == true) { d.homeMode = true; panel.close() }
+        }
 
         if (d.src == DragSrc.DRAWER && !d.homeMode) {
             if (y < max(dropZone.bottom, topInset + dp(52)) + dp(4)) {
@@ -1801,6 +1879,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun dragDrop() {
         val d = drag ?: return
+        if (d.moved && d.src == DragSrc.FOLDER && folderOverlay != null && insideFolder(root.lastX, root.lastY)) {
+            // Dropped inside the folder: keep the new order.
+            if (folderReordered) d.folder?.onChange?.invoke()
+            folderReordered = false
+            endDrag()
+            return
+        }
         val wobble = hypot(root.lastX - d.startX, root.lastY - d.startY) < dp(28)
         if (!d.moved || (wobble && pendingPopup != null)) {
             val menu = pendingPopup
@@ -2102,6 +2187,17 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     item?.let { sel ->
                         if (styleBtn.contains(e.x, e.y)) {
                             when {
+                                sel.type == Item.WIDGET -> menu("Widget", listOf(
+                                    opt("Card style…") { styleMenu(sel) },
+                                    opt("When tapped, open…") {
+                                        menu("When tapped", listOf(
+                                            opt("The widget's own action") { sel.title = null; saveAndRefresh() },
+                                            opt("Calendar") { appMatching("calendar")?.let { sel.title = "tap:$it"; saveAndRefresh() } ?: toast("No calendar app found") },
+                                            opt("Clock") { appMatching("clock")?.let { sel.title = "tap:$it"; saveAndRefresh() } ?: toast("No clock app found") },
+                                            opt("Choose an app…") { pickApp { k -> sel.title = "tap:$k"; saveAndRefresh() } },
+                                        ))
+                                    },
+                                ))
                                 sel.type in Item.CARDS -> styleMenu(sel)
                                 sel.type == Item.FOLDER && sel.style?.startsWith("card|") == true ->
                                     folderCardWizard(sel) { saveAndRefresh() }
@@ -2731,6 +2827,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         card.addView(stylePanel, LinearLayout.LayoutParams(MATCH, WRAP))
 
         val grid = CellLayout(this, fcols, frows)
+        folderGrid = grid
+        folderCells.clear()
+        folderReordered = false
         keys.forEachIndexed { i, key ->
             val iv = IconView(this, true, iconSize)
             iv.bind(repo.icon(key), repo.label(key))
@@ -2752,6 +2851,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 true
             }
             grid.addCell(iv, i % fcols, i / fcols, 1, 1)
+            folderCells[key] = iv
         }
         val maxGrid = (root.height * 0.55f).toInt()
         if (cellH * frows > maxGrid) {
@@ -2782,6 +2882,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val ax = root.lastX
         val ay = root.lastY
         scrim.addView(card, FrameLayout.LayoutParams(w, WRAP, Gravity.TOP or Gravity.START))
+        folderCardView = card
         root.addView(scrim, FrameLayout.LayoutParams(MATCH, MATCH))
         folderOverlay = scrim
         card.alpha = 0f
@@ -2965,6 +3066,18 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     .setInterpolator(android.view.animation.DecelerateInterpolator(1.8f)).withEndAction(null).start()
             }
         }
+    }
+
+    /** Finds an installed app by role: the default calendar / clock first, then by name. */
+    private fun appMatching(kind: String): String? {
+        val pm = packageManager
+        val intent = when (kind) {
+            "calendar" -> Intent(Intent.ACTION_VIEW).setData(android.net.Uri.parse("content://com.android.calendar/time"))
+            else -> Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)
+        }
+        val pkg = pm.resolveActivity(intent, 0)?.activityInfo?.packageName
+        return repo.apps.keys.firstOrNull { pkg != null && it.startsWith("$pkg/") }
+            ?: repo.apps.keys.firstOrNull { repo.label(it).contains(kind, true) }
     }
 
     /** Short long-press menu: the main actions up top, everything you can add tucked into "Add…". */

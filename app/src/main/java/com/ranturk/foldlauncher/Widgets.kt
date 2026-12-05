@@ -37,9 +37,22 @@ class LauncherWidgetView(ctx: Context) : AppWidgetHostView(ctx) {
     }
 
     private var cancelled = false
+    /** When set, a tap opens this instead of the widget's own action. */
+    var tapOverride: (() -> Unit)? = null
+    private var tapX = 0f
+    private var tapY = 0f
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         handle(ev)
+        tapOverride?.let { open ->
+            // The widget's own buttons are bypassed; a quick tap opens the chosen app.
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { tapX = ev.x; tapY = ev.y }
+                MotionEvent.ACTION_UP -> if (!longPressed && kotlin.math.abs(ev.x - tapX) < 24 && kotlin.math.abs(ev.y - tapY) < 24 &&
+                    ev.eventTime - ev.downTime < 400) open()
+            }
+            return true
+        }
         if (longPressed) {
             // After a long-press, take the touch away from the widget's own buttons and lists.
             if (!cancelled) {
