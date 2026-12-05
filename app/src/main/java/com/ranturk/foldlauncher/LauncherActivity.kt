@@ -587,6 +587,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 tile.setOnLongClickListener { holdThenEdit(it, item, index); true }
                 tile
             }
+            Item.SHORTCUT -> {
+                val key = item.key ?: return null
+                if (!repo.apps.containsKey(key)) return null
+                ShortcutButton(this, repo, key, item.title).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
+            }
             Item.ALARM -> AlarmButton(this).apply {
                 setOnLongClickListener { holdThenEdit(it, item, index); true }
             }
@@ -810,6 +815,14 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             opt("VPN card (wide)") { place(Item(Item.VPN), wide, 1) },
             opt("Flashlight button") { place(Item(Item.FLASH), 1, 2) },
             opt("Alarm button") { place(Item(Item.ALARM), 1, 2) },
+            opt("App or shortcut button…") {
+                pickApp { k ->
+                    val scs = repo.shortcuts(k)
+                    val choices = listOf(opt("Open ${repo.label(k)}") { place(Item(Item.SHORTCUT, key = k), 1, 2) }) +
+                        scs.map { sc -> opt(sc.shortLabel?.toString() ?: "Shortcut") { place(Item(Item.SHORTCUT, key = k, title = sc.id), 1, 2) } }
+                    if (scs.isEmpty()) choices[0].second() else menu("What should the button do?", choices)
+                }
+            },
             opt("Email card: Outlook (work)") { place(Item(Item.MAIL, key = "com.microsoft.office.outlook", title = "Work"), 2, 2) },
             opt("Email card: Gmail (red)") { place(Item(Item.MAIL, key = "com.google.android.gm", title = "Gmail", style = "red"), 2, 2) },
             opt("Email card: Personal (green)") {

@@ -171,10 +171,59 @@ class MailCard(
         setOnClickListener {
             performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
             val m = mails().getOrNull(idx)
-            if (m?.intent == null || !sendPending(context, m.intent)) appKey?.let { repo.launch(it, this) }
+            if (m == null) appKey?.let { repo.launch(it, this) } else openMail(m)
         }
         isLongClickable = true
         show(false)
+    }
+
+    /** Tap an email: read it, reply right here, or open it in the app. */
+    private fun openMail(m: MailStore.Mail) {
+        val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(18), dp(22), dp(4)) }
+        col.addView(TextView(context).apply {
+            text = m.sender; textSize = 18f; typeface = android.graphics.Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
+        })
+        col.addView(TextView(context).apply {
+            text = m.subject; textSize = 14.5f; setTextColor(0xCCFFFFFF.toInt()); setPadding(0, dp(6), 0, dp(10))
+            maxLines = 8; ellipsize = TextUtils.TruncateAt.END
+        })
+        val input = android.widget.EditText(context).apply {
+            hint = "Write a reply…"
+            minLines = 2
+            setTextColor(Color.WHITE)
+            setHintTextColor(0x88FFFFFF.toInt())
+            background = GradientDrawable().apply { setColor(0x22FFFFFF); cornerRadius = dp(16).toFloat() }
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        val canReply = m.reply != null
+        if (canReply) col.addView(input)
+        val d = android.app.AlertDialog.Builder(context)
+            .setView(col)
+            .setNegativeButton("Open in ${appKey?.let { repo.label(it) } ?: "app"}") { _, _ ->
+                if (m.intent == null || !sendPending(context, m.intent)) appKey?.let { repo.launch(it, this) }
+            }
+            .apply {
+                if (canReply) setPositiveButton("Send") { _, _ ->
+                    val text = input.text.toString().trim()
+                    if (text.isNotEmpty()) sendReply(m.reply!!, text)
+                }
+            }
+            .create()
+        d.window?.setBackgroundDrawable(GradientDrawable().apply { setColor(0xF21B1D22.toInt()); cornerRadius = dp(26).toFloat() })
+        d.show()
+    }
+
+    private fun sendReply(a: android.app.Notification.Action, text: String) {
+        try {
+            val inputs = a.remoteInputs ?: return
+            val intent = android.content.Intent()
+            val b = android.os.Bundle().apply { putCharSequence(inputs[0].resultKey, text) }
+            android.app.RemoteInput.addResultsToIntent(inputs, intent, b)
+            a.actionIntent.send(context, 0, intent)
+            android.widget.Toast.makeText(context, "Reply sent", android.widget.Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            android.widget.Toast.makeText(context, "Couldn't send the reply", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun darker(f: Float): Int = if (fixedBg != null) {
@@ -344,4 +393,40 @@ fun sendPending(c: Context, pi: android.app.PendingIntent): Boolean = try {
     true
 } catch (e: Exception) {
     false
+}
+
+/** A round button for any app, or one of its shortcuts (e.g. "Optimize now"), in the app's colour. */
+class ShortcutButton(ctx: Context, private val repo: AppRepository, private val key: String, private val shortcutId: String?) : View(ctx) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val color = vividColor(repo.icon(key))
+    private val mono = repo.mono(key)
+    private val icon = repo.icon(key)
+
+    override fun onDraw(c: Canvas) {
+        val i = dp(3).toFloat()
+        val r = min(width, height) / 2f - i
+        p.color = color
+        c.drawRoundRect(i, i, width - i, height - i, r, r, p)
+        val m = min(width, height)
+        val s = (m * if (mono != null) 0.9f else 0.55f).toInt()
+        val d = mono ?: icon ?: return
+        d.setBounds((width - s) / 2, (height - s) / 2, (width + s) / 2, (height + s) / 2)
+        d.draw(c)
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
+            MotionEvent.ACTION_CANCEL -> animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+            MotionEvent.ACTION_UP -> {
+                animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+                if (e.eventTime - e.downTime < 400) {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+                    val sc = shortcutId?.let { id -> repo.shortcuts(key).firstOrNull { it.id == id } }
+                    if (sc != null) repo.startShortcut(sc) else repo.launch(key, this)
+                }
+            }
+        }
+        return true
+    }
 }

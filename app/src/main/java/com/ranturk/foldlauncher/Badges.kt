@@ -60,7 +60,7 @@ object LiveStore {
 }
 
 object MailStore {
-    class Mail(val pkg: String, val sender: String, val subject: String, val time: Long, val intent: android.app.PendingIntent?, val account: String = "")
+    class Mail(val pkg: String, val sender: String, val subject: String, val time: Long, val intent: android.app.PendingIntent?, val account: String = "", val reply: Notification.Action? = null)
 
     private val MAIL_APPS = setOf(
         "com.google.android.gm", "com.microsoft.office.outlook", "com.samsung.android.email.provider",
@@ -117,7 +117,8 @@ class BadgeService : NotificationListenerService() {
                 val sender = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: continue
                 val subject = (ex.getCharSequence(Notification.EXTRA_TEXT) ?: ex.getCharSequence(Notification.EXTRA_BIG_TEXT))?.toString() ?: ""
                 val acct = (ex.getCharSequence(Notification.EXTRA_SUB_TEXT) ?: ex.getCharSequence(Notification.EXTRA_SUMMARY_TEXT))?.toString() ?: ""
-                mails.add(MailStore.Mail(sbn.packageName, sender, subject, sbn.postTime, n.contentIntent, acct))
+                val reply = n.actions?.firstOrNull { it.remoteInputs?.isNotEmpty() == true }
+                mails.add(MailStore.Mail(sbn.packageName, sender, subject, sbn.postTime, n.contentIntent, acct, reply))
                 withChildren.add(sbn.packageName)
             }
         }
