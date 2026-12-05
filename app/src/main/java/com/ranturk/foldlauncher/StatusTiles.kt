@@ -45,37 +45,119 @@ abstract class StatusTile(ctx: Context, private val iconRes: Int, private val ti
     abstract fun colors(): IntArray
     abstract fun tap()
 
+    /** Something small for the top-right corner: signal bars (0-4) for Wi‑Fi, a device count for Bluetooth. */
+    open fun bars(): Int = -1
+    open fun corner(): String? = null
+
     override fun onDraw(c: Canvas) {
         val d = resources.displayMetrics.density
         val w = width.toFloat(); val h = height.toFloat()
         val i = 3 * d
         val r = tileRadius(this, w, h)
         val on = active()
-        val cols = if (on) colors() else intArrayOf(0xFF3A3E46.toInt(), 0xFF2A2D33.toInt())
-        p.shader = LinearGradient(0f, 0f, w, h, cols[0], cols[1], Shader.TileMode.CLAMP)
+        val cols = if (on) colors() else intArrayOf(0xFF3A3E46.toInt(), 0xFF24272D.toInt())
+        p.shader = LinearGradient(0f, 0f, w * 0.4f, h, cols[0], cols[1], Shader.TileMode.CLAMP)
         c.drawRoundRect(i, i, w - i, h - i, r, r, p)
         p.shader = null
         drawGloss(c, this, i, w, h, r)
-        val pad = 14 * d
-        val ib = min(h * 0.48f, 40 * d)
-        val cy = h / 2f
-        p.color = if (on) 0x33FFFFFF else 0x1FFFFFFF
-        c.drawCircle(pad + ib / 2, cy, ib / 2, p)
-        val s = (ib * 0.55f).toInt()
-        icon?.setTint(if (on) Color.WHITE else 0xFF9AA2AE.toInt())
-        icon?.setBounds((pad + (ib - s) / 2).toInt(), (cy - s / 2).toInt(), (pad + (ib + s) / 2).toInt(), (cy + s / 2).toInt())
+        // Hairline edge so it reads as glass against any wallpaper.
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d; p.color = if (on) 0x40FFFFFF else 0x24FFFFFF
+        c.drawRoundRect(i + 0.5f * d, i + 0.5f * d, w - i - 0.5f * d, h - i - 0.5f * d, r, r, p)
+        p.style = Paint.Style.FILL
+        if (h > w * 1.15f) drawTall(c, w, h, d, on) else drawWide(c, w, h, d, on)
+    }
+
+    private fun drawIcon(c: Canvas, cx: Float, cy: Float, ib: Float, on: Boolean) {
+        p.color = if (on) Color.WHITE else 0x1FFFFFFF
+        if (on) p.setShadowLayer(6f * resources.displayMetrics.density, 0f, 2f * resources.displayMetrics.density, 0x33000000)
+        c.drawCircle(cx, cy, ib / 2, p)
+        p.clearShadowLayer()
+        val s = (ib * 0.52f).toInt()
+        icon?.setTint(if (on) colors()[1] else 0xFF9AA2AE.toInt())
+        icon?.setBounds((cx - s / 2).toInt(), (cy - s / 2).toInt(), (cx + s / 2).toInt(), (cy + s / 2).toInt())
         icon?.draw(c)
-        val tx = pad + ib + 12 * d
-        val maxW = w - tx - pad
+    }
+
+    private fun drawCorner(c: Canvas, right: Float, top: Float, d: Float, on: Boolean) {
+        val b = bars()
+        if (b >= 0 && on) {
+            val bw = 3.5f * d; val gap = 2.5f * d; val maxH = 14 * d
+            for (k in 0 until 4) {
+                val x = right - (4 - k) * (bw + gap) + gap
+                val bh = maxH * (k + 1) / 4f
+                p.color = if (k < b) Color.WHITE else 0x4DFFFFFF
+                c.drawRoundRect(x, top + maxH - bh, x + bw, top + maxH, bw / 2, bw / 2, p)
+            }
+            return
+        }
+        val t = corner() ?: return
+        p.textSize = 12 * d; p.typeface = Typeface.DEFAULT_BOLD
+        val cw = maxOf(22 * d, p.measureText(t) + 14 * d)
+        p.color = 0x33FFFFFF
+        c.drawRoundRect(right - cw, top - 2 * d, right, top + 20 * d, 11 * d, 11 * d, p)
+        p.color = Color.WHITE; p.textAlign = Paint.Align.CENTER
+        c.drawText(t, right - cw / 2, top + 9 * d - (p.descent() + p.ascent()) / 2, p)
+    }
+
+    /** Splits [text] into at most [max] lines that fit [width], ending with … if cut. */
+    private fun wrap(text: String, width: Float, max: Int): List<String> {
+        val out = ArrayList<String>()
+        var rest = text
+        while (rest.isNotEmpty() && out.size < max) {
+            var n = p.breakText(rest, true, width, null).coerceAtLeast(1)
+            if (n < rest.length) {
+                val sp = rest.lastIndexOf(' ', n).let { if (it <= 0) rest.lastIndexOf(',', n) else it }
+                if (sp > 0) n = sp + 1
+            }
+            var line = rest.substring(0, n).trim()
+            rest = rest.substring(n).trimStart()
+            if (out.size == max - 1 && rest.isNotEmpty()) {
+                while (line.length > 1 && p.measureText("$line…") > width) line = line.dropLast(1)
+                line = "$line…"; rest = ""
+            }
+            out += line
+        }
+        return out
+    }
+
+    /** Tall tile: icon up top, title and status (wrapping) along the bottom. */
+    private fun drawTall(c: Canvas, w: Float, h: Float, d: Float, on: Boolean) {
+        val pad = min(16 * d, w * 0.13f)
+        val ib = min(w * 0.42f, 46 * d)
+        drawIcon(c, pad + ib / 2, pad + ib / 2, ib, on)
+        drawCorner(c, w - pad, pad + 4 * d, d, on)
+        val tw = w - pad * 2
         p.textAlign = Paint.Align.LEFT
-        p.typeface = Typeface.DEFAULT_BOLD; p.textSize = min(15 * d, h * 0.2f)
+        p.typeface = Typeface.DEFAULT; p.textSize = min(13 * d, w * 0.11f)
+        val lines = wrap(status(), tw, 3)
+        val lineH = p.textSize * 1.25f
+        var y = h - pad - (lines.size - 1) * lineH
+        val statusTop = y
+        p.color = if (on) 0xE6FFFFFF.toInt() else 0x99B8BEC8.toInt()
+        lines.forEach { c.drawText(it, pad, y, p); y += lineH }
+        p.typeface = Typeface.DEFAULT_BOLD; p.textSize = min(17 * d, w * 0.15f)
+        p.color = if (on) Color.WHITE else 0xFFB8BEC8.toInt()
+        var t = title
+        while (t.length > 2 && p.measureText(t) > tw) t = t.dropLast(1)
+        c.drawText(t, pad, statusTop - lineH - 2 * d, p)
+    }
+
+    /** Wide tile: icon on the left, title and status beside it. */
+    private fun drawWide(c: Canvas, w: Float, h: Float, d: Float, on: Boolean) {
+        val pad = 14 * d
+        val ib = min(h * 0.5f, 42 * d)
+        val cy = h / 2f
+        drawIcon(c, pad + ib / 2, cy, ib, on)
+        drawCorner(c, w - pad, pad, d, on)
+        val tx = pad + ib + 12 * d
+        val maxW = w - tx - pad - (if (bars() >= 0 || corner() != null) 26 * d else 0f)
+        p.textAlign = Paint.Align.LEFT
+        p.typeface = Typeface.DEFAULT_BOLD; p.textSize = min(16 * d, h * 0.2f)
         p.color = if (on) Color.WHITE else 0xFFB8BEC8.toInt()
         c.drawText(title, tx, cy - 3 * d, p)
         p.typeface = Typeface.DEFAULT; p.textSize = min(13 * d, h * 0.17f)
         p.color = if (on) 0xE6FFFFFF.toInt() else 0x99B8BEC8.toInt()
-        var t = status()
-        while (t.length > 3 && p.measureText(t) > maxW) t = t.dropLast(2) + "…"
-        c.drawText(t, tx, cy + p.textSize + 1 * d, p)
+        c.drawText(wrap(status(), maxW, 1).firstOrNull() ?: "", tx, cy + p.textSize + 1 * d, p)
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -99,12 +181,16 @@ class WifiTile(ctx: Context) : StatusTile(ctx, R.drawable.ic_wifi, "Wi‑Fi") {
     private val wm = ctx.applicationContext.getSystemService(WifiManager::class.java)
     private var connected = false
     private var ssid: String? = null
+    private var bars = 4
+    override fun bars() = if (connected) bars.coerceIn(0, 4) else -1
 
     private val cb = object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
         override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) {
             val info = caps.transportInfo as? WifiInfo
             val name = info?.ssid?.trim('"')?.takeIf { it.isNotBlank() && it != WifiManager.UNKNOWN_SSID.trim('<', '>') && !it.contains("unknown ssid") }
-            main.post { connected = true; ssid = name; invalidate() }
+            val level = try { wm?.calculateSignalLevel(info?.rssi ?: -100) ?: 0 } catch (e: Exception) { 0 }
+            val maxL = try { wm?.maxSignalLevel ?: 4 } catch (e: Exception) { 4 }
+            main.post { connected = true; ssid = name; bars = if (info == null) 4 else (level * 4 + maxL / 2) / maxL.coerceAtLeast(1); invalidate() }
         }
         override fun onLost(n: Network) { main.post { connected = false; ssid = null; invalidate() } }
     }
@@ -112,7 +198,7 @@ class WifiTile(ctx: Context) : StatusTile(ctx, R.drawable.ic_wifi, "Wi‑Fi") {
     override fun active() = connected
     override fun colors() = intArrayOf(0xFF34C77B.toInt(), 0xFF178A52.toInt())
     override fun status() = when {
-        connected -> ssid ?: if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) "Connected (allow location for name)" else "Connected"
+        connected -> ssid ?: if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) "Connected · allow location to see the name" else "Connected"
         wm?.isWifiEnabled == false -> "Off"
         else -> "Not connected"
     }
@@ -162,6 +248,7 @@ class BluetoothTile(ctx: Context) : StatusTile(ctx, R.drawable.ic_bluetooth, "Bl
     }
 
     override fun active() = devices.isNotEmpty()
+    override fun corner() = if (devices.size > 1) "${devices.size}" else null
     override fun colors() = intArrayOf(0xFF4C9BFF.toInt(), 0xFF1F5FD6.toInt())
     override fun status() = when {
         !allowed() -> "Tap to allow"
