@@ -169,6 +169,7 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
         quickButton(quick, R.drawable.ic_settings, "Settings") { open(Intent(Settings.ACTION_SETTINGS)) }
         if (torchId == null) (torchIcon.parent as View).visibility = GONE
         trayBlock.addView(quick, LinearLayout.LayoutParams(MATCH, WRAP))
+        quickRow = quick
         trayBlock.addView(navSpacer, LinearLayout.LayoutParams(MATCH, 0))
 
         // ---- Full drawer ----
@@ -287,6 +288,13 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
     /** Side-mounted dock: the dock doesn't ride inside the tray, so drop its space. */
     fun setDockInTray(inTray: Boolean) {
         dockSpacer.layoutParams = dockSpacer.layoutParams.apply { height = if (inTray) Prefs.dockRowPx(context) else 0 }
+    }
+
+    private var quickRow: View? = null
+
+    /** Canvas home keeps the tray to just your apps (flashlight, media and settings live as widgets). */
+    fun setQuickRow(show: Boolean) {
+        quickRow?.visibility = if (show) VISIBLE else GONE
     }
 
     private var pill = false

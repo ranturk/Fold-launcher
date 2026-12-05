@@ -457,6 +457,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         (dropZone.layoutParams as FrameLayout.LayoutParams).topMargin = top + dp(8)
         panel.applyInsets(top, bottom)
         panel.setPill(canvasMode, bottom + dp(10))
+        panel.setQuickRow(!canvasMode)
         root.requestLayout()
     }
 
@@ -526,20 +527,12 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             text = "Your hidden row is empty. Drag apps here from the app drawer."
             setTextColor(0xCCFFFFFF.toInt()); textSize = 14f
         })
-        // Quick row: flashlight, all apps, settings.
-        val quick = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        quick.addView(FlashlightButton(this), LinearLayout.LayoutParams(dp(54), dp(54)))
-        quick.addView(TextView(this).apply {
+        val quick = TextView(this).apply {
             text = "All apps"; textSize = 15f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
             background = rounded(0x33FFFFFF, dp(999).toFloat())
+            setPadding(0, dp(12), 0, dp(12))
             setOnClickListener { closeSideTray(); panel.openTray() }
-        }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginStart = dp(10); marginEnd = dp(10) })
-        quick.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_settings); setColorFilter(Color.WHITE)
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(0x33FFFFFF) }
-            setOnClickListener { closeSideTray(); startActivity(Intent(this@LauncherActivity, SettingsActivity::class.java)) }
-        }, LinearLayout.LayoutParams(dp(54), dp(54)))
+        }
         content.addView(quick, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
         // Leave room for the dock on its own side of the pill.
         tray.addView(content, FrameLayout.LayoutParams(full - dockH - dp(6), WRAP, Gravity.CENTER_VERTICAL or if (right) Gravity.START else Gravity.END))
@@ -3314,16 +3307,17 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     override fun onPanelMoved(t: Float, trayOffset: Float, h: Float) {
         // The dock rides up with the sheet, revealing the tray underneath it.
+        val openness = if (h > 0f) (1f - t / h).coerceIn(0f, 1f) else 0f
         if (sideDock) {
-            // Side dock stays put and fades while the pill grows from the bottom.
+            // Side dock stays put and fades only while the drawer sheet is actually coming up.
             dock.translationY = 0f
-            dock.alpha = (1f - t * 3f).coerceIn(0f, 1f)
+            dock.alpha = (1f - openness * 3f).coerceIn(0f, 1f)
             dock.visibility = if (dock.alpha <= 0.01f) View.INVISIBLE else View.VISIBLE
             return
         }
         dock.translationY = min(0f, panel.dockTopFor(t) - dock.top)
         // Pill mode: once the pill starts growing, the dock's own pill outline hands over to it.
-        if (canvasMode) dock.background?.alpha = ((1f - t * 12f).coerceIn(0f, 1f) * 255).toInt()
+        if (canvasMode) dock.background?.alpha = ((1f - openness * 12f).coerceIn(0f, 1f) * 255).toInt()
         val a = if (trayOffset > 0f) (t / trayOffset).coerceIn(0f, 1f) else 1f
         dock.alpha = a
         dock.visibility = if (a <= 0.01f) View.INVISIBLE else View.VISIBLE
