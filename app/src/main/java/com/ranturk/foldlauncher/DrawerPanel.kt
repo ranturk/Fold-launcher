@@ -140,7 +140,7 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
             bottomMargin = ctx.dp(10)
         })
         // The dock itself slides up into this space, so the tray opens underneath it like Microsoft Launcher.
-        trayBlock.addView(View(ctx), LinearLayout.LayoutParams(MATCH, Prefs.dockRowPx(ctx)))
+        trayBlock.addView(dockSpacer, LinearLayout.LayoutParams(MATCH, Prefs.dockRowPx(ctx)))
         tray.listener = object : CellLayout.Listener {
             override fun onEmptyLongPress(cx: Int, cy: Int) = host.onTrayEmptyLongPress()
         }
@@ -282,6 +282,13 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
     }
 
     fun setWallpaperScroll(f: Float) = blur.setScroll(f)
+
+    private val dockSpacer = View(context)
+
+    /** Side-mounted dock: the dock doesn't ride inside the tray, so drop its space. */
+    fun setDockInTray(inTray: Boolean) {
+        dockSpacer.layoutParams = dockSpacer.layoutParams.apply { height = if (inTray) Prefs.dockRowPx(context) else 0 }
+    }
 
     private var pill = false
     private var pillBottom = 0

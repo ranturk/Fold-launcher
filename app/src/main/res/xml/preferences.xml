@@ -11,6 +11,13 @@
             app:key="canvas_home"
             app:summary="One long sideways-scrolling strip of widgets behind a floating dock. Off = classic pages (your old layout comes back)."
             app:title="Widget strip home" />
+        <ListPreference
+            app:defaultValue="bottom"
+            app:entries="@array/dock_sides"
+            app:entryValues="@array/dock_side_values"
+            app:key="dock_side"
+            app:title="Dock position"
+            app:useSimpleSummaryProvider="true" />
         <SwitchPreferenceCompat
             app:defaultValue="true"
             app:key="hide_status_bar"

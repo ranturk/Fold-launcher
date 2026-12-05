@@ -169,6 +169,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         window.setDecorFitsSystemWindows(false)
         profile = Prefs.profile(this)
         canvasMode = Prefs.bool(this, "canvas_home", true)
+        dockSide = if (canvasMode) Prefs.sp(this).getString("dock_side", "bottom") ?: "bottom" else "bottom"
         cols = Prefs.gridCols(this)
         rows = Prefs.gridRows(this)
         dockCount = Prefs.dockCount(this)
@@ -289,7 +290,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 Badges.enabled = Prefs.bool(this, "badges", true)
                 Badges.refresh()
             }
-            key == "canvas_home" -> needsRecreate = true
+            key == "canvas_home" || key == "dock_side" -> needsRecreate = true
             key == "icon_pack" -> {
                 IconPack.reset()
                 repo.clearIcons()
@@ -359,11 +360,16 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         root.addView(panel, FrameLayout.LayoutParams(MATCH, MATCH))
 
         dock = LinearLayout(this)
-        dock.orientation = LinearLayout.HORIZONTAL
-        dock.gravity = Gravity.CENTER_VERTICAL
+        dock.orientation = if (sideDock) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        dock.gravity = if (sideDock) Gravity.CENTER_HORIZONTAL else Gravity.CENTER_VERTICAL
         dock.clipChildren = false
         dock.clipToPadding = false
-        root.addView(dock, FrameLayout.LayoutParams(MATCH, dockH, Gravity.BOTTOM))
+        if (sideDock) {
+            val h = min(resources.displayMetrics.heightPixels * 82 / 100, (dockCount + 1) * dp(Prefs.iconSizeDp(this) + 22) + dp(28))
+            root.addView(dock, FrameLayout.LayoutParams(dockH, h, Gravity.CENTER_VERTICAL or if (dockSide == "left") Gravity.START else Gravity.END))
+        } else {
+            root.addView(dock, FrameLayout.LayoutParams(MATCH, dockH, Gravity.BOTTOM))
+        }
         buildDock()
 
         dropZone = TextView(this).apply {
@@ -416,9 +422,19 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         topInset = top
         navBottom = bottom
         mediaSheet?.applyInsets(top, bottom)
+        if (sideDock) {
+            // Standing pill on the left or right edge.
+            (dock.layoutParams as FrameLayout.LayoutParams).apply { marginStart = dp(6); marginEnd = dp(6) }
+            dock.setPadding(dp(6), dp(18), dp(6), dp(18))
+            dock.background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0x47E8ECF2); setStroke(dp(1), 0x33FFFFFF); cornerRadius = dp(999).toFloat()
+            }
+        } else {
         (dock.layoutParams as FrameLayout.LayoutParams).height = dockH + bottom
         dock.setPadding(dp(8), 0, dp(8), bottom)
-        if (canvasMode) {
+        }
+        panel.setDockInTray(!sideDock)
+        if (canvasMode && !sideDock) {
             // Floating frosted pill holding the dock apps; the widget strip scrolls behind it.
             dock.setPadding(dp(22), 0, dp(22), bottom + dp(6))
             dock.background = android.graphics.drawable.InsetDrawable(
@@ -426,7 +442,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     setColor(0x47E8ECF2); setStroke(dp(1), 0x33FFFFFF); cornerRadius = dp(999).toFloat()
                 }, dp(12), dp(4), dp(12), bottom + dp(10),
             )
-        } else {
+        } else if (!sideDock) {
             dock.background = null
         }
         (dots.layoutParams as FrameLayout.LayoutParams).bottomMargin = dockH + bottom
@@ -456,6 +472,19 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     /** Pager positions: 0 = left widget page, 1..pages = home pages, last = right widget page. */
     /** One long free-scrolling strip of widgets instead of pages (the "canvas" home). */
     private var canvasMode = false
+    /** Where the dock pill sits: bottom, left or right (side docks stand vertically). */
+    private var dockSide = "bottom"
+    private val sideDock get() = dockSide != "bottom"
+
+    private fun overDock(x: Float, y: Float): Boolean {
+        val dl = IntArray(2)
+        dock.getLocationInWindow(dl)
+        return when (dockSide) {
+            "left" -> x <= dl[0] + dock.width && y >= dl[1] && y <= dl[1] + dock.height
+            "right" -> x >= dl[0] && y >= dl[1] && y <= dl[1] + dock.height
+            else -> y >= dl[1]
+        }
+    }
     private var stripScroll: android.widget.HorizontalScrollView? = null
     private var stripX = 0
 
@@ -471,9 +500,17 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private fun buildStrip(): View {
         val sc = stripCols()
         val cl = buildPage(0, sc)
-        val hsv = android.widget.HorizontalScrollView(this).apply {
+        val hsv = StripScroll(this).apply {
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
+            // Walls at the last widget, except while editing or dragging (then it's open-ended).
+            limit = {
+                if (drag != null || resizeFrame != null) Int.MAX_VALUE else {
+                    val right = home.pages.getOrNull(0)?.maxOfOrNull { it.x + it.w } ?: 0
+                    val cw = if (cl.width > 0) cl.width / max(1, sc) else 0
+                    max(0, right * cw + dp(12) - width)
+                }
+            }
         }
         val screenW = pager.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
         hsv.addView(cl, FrameLayout.LayoutParams(screenW * (sc / hc), MATCH))
@@ -968,7 +1005,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             val v = item?.let { viewForItem(it, Source.DOCK, i) } ?: View(this).apply {
                 setOnLongClickListener { showPopup(viewRect(it), null, dockEmptyOptions(i)); true }
             }
-            dock.addView(v, LinearLayout.LayoutParams(0, MATCH, 1f))
+            dock.addView(v, if (sideDock) LinearLayout.LayoutParams(MATCH, 0, 1f) else LinearLayout.LayoutParams(0, MATCH, 1f))
             dockSlots.add(v)
         }
         if (canvasMode) {
@@ -976,7 +1013,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             dock.addView(ImageView(this).apply {
                 setImageResource(R.drawable.ic_expand)
                 setColorFilter(Color.WHITE)
-                rotation = 180f
+                rotation = when (dockSide) { "left" -> 90f; "right" -> 270f; else -> 180f }
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setPadding(dp(8), dp(8), dp(8), dp(8))
                 background = android.graphics.drawable.GradientDrawable().apply {
@@ -986,7 +1023,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     it.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
                     if (panel.isOpen()) panel.close() else panel.openTray()
                 }
-            }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { gravity = Gravity.CENTER_VERTICAL; marginStart = dp(4) })
+            }, LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+                gravity = if (sideDock) Gravity.CENTER_HORIZONTAL else Gravity.CENTER_VERTICAL
+                if (sideDock) topMargin = dp(6) else marginStart = dp(4)
+            })
         }
     }
 
@@ -1139,6 +1179,25 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             home.dock.removeAt(if (idx >= 0) idx else home.dock.size - 1)
         }
         if (home.pages.isEmpty()) home.pages.add(mutableListOf())
+        val fixKey = "strip_fix39_$profile"
+        if (canvasMode && !Prefs.sp(this).getBoolean(fixKey, false)) {
+            // Build 38 squeezed the strip into one screen, so things got resized huge. Shrink anything
+            // wider than a screen and pack everything neatly from the left, in its old order.
+            val items = home.pages[0].sortedWith(compareBy({ it.x }, { it.y }))
+            val screens = max(1, stripCols() / hc - 1)
+            val packed = mutableListOf<Item>()
+            for (it in items) {
+                if (it.w > hc) it.w = max(FEED_SCALE, (it.w / screens).coerceAtMost(hc))
+                it.h = it.h.coerceIn(1, hr)
+                val spot = findSpotIn(packed, it.w, it.h, hr, (packed.maxOfOrNull { p -> p.x + p.w } ?: 0) + hc * 2) ?: continue
+                it.x = spot.first; it.y = spot.second
+                packed += it
+            }
+            home.pages[0].clear()
+            home.pages[0].addAll(packed)
+            Prefs.sp(this).edit().putBoolean(fixKey, true).apply()
+            save()
+        }
         val flag = "feed_grid_$profile"
         if (!Prefs.sp(this).getBoolean(flag, false)) {
             val cellDp = max(40, (resources.configuration.screenWidthDp - 24) / cols)
@@ -1413,11 +1472,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         setStroke(dp(2), 0xCC5EEBFF.toInt())
     }
 
-    private fun dockSlotHover(d: Drag, x: Float) {
+    private fun dockSlotHover(d: Drag, x: Float, y: Float = 0f) {
         if (d.item?.type == Item.WIDGET) return
         val slot = dockSlots.indexOfFirst { v ->
             val r = viewRect(v)
-            x >= r.left && x < r.right
+            if (sideDock) y >= r.top && y < r.bottom else x >= r.left && x < r.right
         }
         if (slot < 0) return
         val occ = home.dock.getOrNull(slot)
@@ -1452,7 +1511,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val dl = IntArray(2)
         dock.getLocationInWindow(dl)
 
-        if (y >= dl[1]) {
+        if (overDock(x, y)) {
             // Over the dock. Hold here a moment and the tray opens so you can drop into it.
             scheduleFlip(0)
             val o = orb?.let { viewRect(it) }
@@ -1461,12 +1520,12 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 scheduleTrayOpen()
                 return
             }
-            dockSlotHover(d, x)
+            dockSlotHover(d, x, y)
             cancelTrayOpen()
             return
         }
         // Hold just above the dock (around the page dots) to open the hidden row and drop into it.
-        if (orb == null && d.item?.type != Item.WIDGET && y >= dl[1] - dp(72)) {
+        if (!sideDock && orb == null && d.item?.type != Item.WIDGET && y >= dl[1] - dp(72)) {
             scheduleFlip(0)
             scheduleTrayOpen()
             return
@@ -3156,6 +3215,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     override fun onPanelMoved(t: Float, trayOffset: Float, h: Float) {
         // The dock rides up with the sheet, revealing the tray underneath it.
+        if (sideDock) {
+            // Side dock stays put and fades while the pill grows from the bottom.
+            dock.translationY = 0f
+            dock.alpha = (1f - t * 3f).coerceIn(0f, 1f)
+            dock.visibility = if (dock.alpha <= 0.01f) View.INVISIBLE else View.VISIBLE
+            return
+        }
         dock.translationY = min(0f, panel.dockTopFor(t) - dock.top)
         // Pill mode: once the pill starts growing, the dock's own pill outline hands over to it.
         if (canvasMode) dock.background?.alpha = ((1f - t * 12f).coerceIn(0f, 1f) * 255).toInt()
@@ -3196,4 +3262,15 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         private const val FEED_ROWS = 80 * FEED_SCALE
         private const val REQ_PHOTO = 201
     }
+}
+
+
+/** Sideways scroller for the widget strip that can stop at the last widget. */
+class StripScroll(ctx: android.content.Context) : android.widget.HorizontalScrollView(ctx) {
+    var limit: () -> Int = { Int.MAX_VALUE }
+
+    override fun scrollTo(x: Int, y: Int) = super.scrollTo(x.coerceIn(0, max(0, limit())), y)
+
+    override fun onOverScrolled(scrollX: Int, scrollY: Int, clampedX: Boolean, clampedY: Boolean) =
+        super.onOverScrolled(scrollX.coerceIn(0, max(0, limit())), scrollY, clampedX, clampedY)
 }

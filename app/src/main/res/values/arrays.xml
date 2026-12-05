@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string-array name="dock_sides"><item>Bottom</item><item>Left side</item><item>Right side</item></string-array>
+    <string-array name="dock_side_values"><item>bottom</item><item>left</item><item>right</item></string-array>
     <string-array name="counts">
         <item>3</item><item>4</item><item>5</item><item>6</item><item>7</item><item>8</item><item>9</item>
     </string-array>
