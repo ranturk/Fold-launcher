@@ -69,6 +69,7 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
     private val tint = View(ctx)
     private val body = FrameLayout(ctx)
     private val dockSpacer = View(ctx)
+    private var quickRow: View? = null
     private val trayBlock = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
     private val trayFrame = FrameLayout(ctx)
     private val navSpacer = View(ctx)
@@ -289,8 +290,6 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
     fun setDockInTray(inTray: Boolean) {
         dockSpacer.layoutParams = dockSpacer.layoutParams.apply { height = if (inTray) Prefs.dockRowPx(context) else 0 }
     }
-
-    private var quickRow: View? = null
 
     /** Canvas home keeps the tray to just your apps (flashlight, media and settings live as widgets). */
     fun setQuickRow(show: Boolean) {
