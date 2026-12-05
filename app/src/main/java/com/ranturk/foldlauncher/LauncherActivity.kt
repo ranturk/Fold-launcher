@@ -439,6 +439,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         dots.visibility = if (canvasMode) View.GONE else View.VISIBLE
         (dropZone.layoutParams as FrameLayout.LayoutParams).topMargin = top + dp(8)
         panel.applyInsets(top, bottom)
+        panel.setPill(canvasMode, bottom + dp(10))
         root.requestLayout()
     }
 
@@ -3156,6 +3157,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     override fun onPanelMoved(t: Float, trayOffset: Float, h: Float) {
         // The dock rides up with the sheet, revealing the tray underneath it.
         dock.translationY = min(0f, panel.dockTopFor(t) - dock.top)
+        // Pill mode: once the pill starts growing, the dock's own pill outline hands over to it.
+        if (canvasMode) dock.background?.alpha = ((1f - t * 12f).coerceIn(0f, 1f) * 255).toInt()
         val a = if (trayOffset > 0f) (t / trayOffset).coerceIn(0f, 1f) else 1f
         dock.alpha = a
         dock.visibility = if (a <= 0.01f) View.INVISIBLE else View.VISIBLE

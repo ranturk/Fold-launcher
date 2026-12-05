@@ -107,7 +107,9 @@ class CellLayout(ctx: Context, var cols: Int, var rows: Int) : ViewGroup(ctx) {
     override fun generateDefaultLayoutParams(): ViewGroup.LayoutParams = LP(0, 0, 1, 1)
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val w = MeasureSpec.getSize(widthMeasureSpec)
+        // A fixed width (the canvas strip) wins even inside a sideways scroller.
+        val w = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED && (layoutParams?.width ?: 0) > 0) layoutParams.width
+        else MeasureSpec.getSize(widthMeasureSpec)
         cw = if (cols > 0) w / cols else 0
         // Inside a scroll view there is no fixed height: use square cells and grow to fit every row.
         val h = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) cw * rows else MeasureSpec.getSize(heightMeasureSpec)

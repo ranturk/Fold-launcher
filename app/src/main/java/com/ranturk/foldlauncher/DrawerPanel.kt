@@ -116,7 +116,13 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
         clipToOutline = true
         outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height + radius.toInt(), cornerRadius)
+                if (pill) {
+                    // Canvas home: the dock pill itself grows to hold the tray and drawer.
+                    val side = dp(12)
+                    outline.setRoundRect(side, 0, view.width - side, view.height - pillBottom, dp(40).toFloat())
+                } else {
+                    outline.setRoundRect(0, 0, view.width, view.height + radius.toInt(), cornerRadius)
+                }
             }
         }
 
@@ -276,6 +282,16 @@ class DrawerPanel(ctx: Context, private val host: Host) : FrameLayout(ctx) {
     }
 
     fun setWallpaperScroll(f: Float) = blur.setScroll(f)
+
+    private var pill = false
+    private var pillBottom = 0
+
+    fun setPill(on: Boolean, bottomInset: Int) {
+        pill = on
+        pillBottom = bottomInset
+        body.setPadding(if (on) dp(14) else 0, 0, if (on) dp(14) else 0, 0)
+        invalidateOutline()
+    }
 
     fun applyInsets(top: Int, bottom: Int) {
         rest.setPadding(0, top + dp(12), 0, bottom + dp(8))
