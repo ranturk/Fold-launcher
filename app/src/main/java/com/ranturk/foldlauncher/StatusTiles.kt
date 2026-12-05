@@ -720,61 +720,75 @@ class CleanFace(
     }
 
     // ---------------------------------------------------------------- Notification preview
-    private var preview: String? = null          // app key being previewed
-    private var previewOld: String? = null       // the one sliding out
-    private var slideDir = 1f
-    private var slideT = 1f
-    private var showT = 0f
-    private var pointerX = 0f
-    private var pointerFrom = 0f
+    // The card grows out of the app icon. Sliding to another app pulls it partway back in,
+    // glides over, and blooms out again from the next icon.
+    private var preview: String? = null          // app whose notifications are showing
+    private var open = 0f                        // 0 = folded into the icon, 1 = fully out
+    private val anchorFrom = RectF()
+    private val anchorTo = RectF()
+    private var anchorU = 1f
     private var pressedApp: String? = null
     private var downX = 0f; private var downY = 0f
-    private var slideAnim: android.animation.ValueAnimator? = null
+    private var anim: android.animation.Animator? = null
+    private var target: String? = null
     private val showPreviewRunnable = Runnable { pressedApp?.let { openPreview(it) } }
 
-    private fun iconCenter(k: String) = appHits.firstOrNull { it.second == k }?.first?.centerX() ?: width / 2f
+    private fun iconRect(k: String) = appHits.firstOrNull { it.second == k }?.first
+
+    private fun openAnim(from: Float, to: Float, ms: Long, interp: android.animation.TimeInterpolator, end: (() -> Unit)? = null) =
+        android.animation.ValueAnimator.ofFloat(from, to).apply {
+            duration = ms; interpolator = interp
+            addUpdateListener { open = it.animatedValue as Float; invalidate() }
+            if (end != null) addListener(object : android.animation.AnimatorListenerAdapter() {
+                var cancelled = false
+                override fun onAnimationCancel(a: android.animation.Animator) { cancelled = true }
+                override fun onAnimationEnd(a: android.animation.Animator) { if (!cancelled) end() }
+            })
+        }
 
     private fun openPreview(k: String) {
+        val r = iconRect(k) ?: return
         parent?.requestDisallowInterceptTouchEvent(true)
         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-        preview = k; previewOld = null; slideT = 1f; pointerX = iconCenter(k); pointerFrom = pointerX
-        android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 260; interpolator = android.view.animation.DecelerateInterpolator(2f)
-            addUpdateListener { showT = it.animatedValue as Float; invalidate() }
-            start()
-        }
+        preview = k; target = k
+        anchorFrom.set(r); anchorTo.set(r); anchorU = 1f
+        anim?.cancel()
+        anim = openAnim(open, 1f, 420, android.view.animation.OvershootInterpolator(1.1f)).also { it.start() }
     }
 
     private fun switchPreview(k: String) {
-        val cur = preview ?: return
-        if (k == cur) return
-        val order = appHits.map { it.second }
-        slideDir = if (order.indexOf(k) > order.indexOf(cur)) 1f else -1f
-        previewOld = cur; preview = k
-        pointerFrom = pointerX
+        if (preview == null || k == target) return
+        val to = iconRect(k) ?: return
+        target = k
         performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-        slideAnim?.cancel()
-        slideAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 280; interpolator = android.view.animation.DecelerateInterpolator(1.6f)
-            addUpdateListener {
-                slideT = it.animatedValue as Float
-                pointerX = pointerFrom + (iconCenter(k) - pointerFrom) * slideT
-                invalidate()
-            }
+        // Start gliding from wherever the anchor is right now.
+        val cur = curAnchor()
+        anchorFrom.set(cur); anchorTo.set(to); anchorU = 0f
+        anim?.cancel()
+        val glide = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 420; interpolator = android.view.animation.DecelerateInterpolator(1.5f)
+            addUpdateListener { anchorU = it.animatedValue as Float; invalidate() }
+        }
+        val dip = openAnim(open, 0.42f, 150, android.view.animation.AccelerateInterpolator(1.2f)) { preview = k }
+        val bloom = openAnim(0.42f, 1f, 340, android.view.animation.OvershootInterpolator(1.2f))
+        anim = android.animation.AnimatorSet().apply {
+            play(glide).with(dip); play(bloom).after(dip)
             start()
         }
     }
 
     private fun closePreview() {
         if (preview == null) return
-        android.animation.ValueAnimator.ofFloat(showT, 0f).apply {
-            duration = 180
-            addUpdateListener { showT = it.animatedValue as Float; invalidate() }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(a: android.animation.Animator) { preview = null; previewOld = null; invalidate() }
-            })
-            start()
-        }
+        anim?.cancel()
+        anim = openAnim(open, 0f, 230, android.view.animation.AccelerateInterpolator(1.4f)) { preview = null; target = null }.also { it.start() }
+    }
+
+    private fun curAnchor(): RectF {
+        val u = anchorU
+        return RectF(
+            anchorFrom.left + (anchorTo.left - anchorFrom.left) * u, anchorFrom.top + (anchorTo.top - anchorFrom.top) * u,
+            anchorFrom.right + (anchorTo.right - anchorFrom.right) * u, anchorFrom.bottom + (anchorTo.bottom - anchorFrom.bottom) * u,
+        )
     }
 
     /** The app whose icon is nearest the finger along the row. */
@@ -842,44 +856,66 @@ class CleanFace(
         return out
     }
 
-    /** Called at the end of onDraw: the floating preview above the notifications row. */
+    /** Called at the end of onDraw: the card blooming out of the icon. */
     private fun drawPreview(c: Canvas, d: Float) {
         val k = preview ?: return
-        if (showT <= 0f) return
+        val o = open
+        if (o <= 0.001f) return
         val row = appHits.firstOrNull()?.first ?: return
+        val anchor = curAnchor()
         val cw = min(width - 32 * d, 560 * d)
         val left = (width - cw) / 2
         val ph = 250 * d
-        val bottom = row.top - 26 * d
-        val box = RectF(left, bottom - ph, left + cw, bottom)
-        c.save()
-        val sc = 0.94f + 0.06f * showT
-        c.scale(sc, sc, pointerX, bottom)
-        c.translate(0f, (1 - showT) * 14 * d)
-        // Dim everything else a little so the preview reads clearly.
-        p.shader = null
-        p.color = Color.BLACK; p.alpha = (90 * showT).toInt()
+        val full = RectF(left, row.top - 30 * d - ph, left + cw, row.top - 30 * d)
+        // Interpolate from the icon to the full card. Height leads width a touch, so it rises then spreads.
+        val oy = o.coerceIn(0f, 1.1f)
+        val ox = (o * 1.08f - 0.08f).coerceIn(0f, 1.1f)
+        val box = RectF(
+            anchor.left + (full.left - anchor.left) * ox, anchor.top + (full.top - anchor.top) * oy,
+            anchor.right + (full.right - anchor.right) * ox, anchor.bottom + (full.bottom - anchor.bottom) * oy,
+        )
+        val rr = anchor.width() * 0.26f + (26 * d - anchor.width() * 0.26f) * o.coerceIn(0f, 1f)
+        val fade = o.coerceIn(0f, 1f)
+        // Dim the rest a little.
+        p.shader = null; p.color = Color.BLACK; p.alpha = (80 * fade).toInt()
         c.drawRect(0f, 0f, width.toFloat(), row.top - 10 * d, p)
-        p.alpha = 255
+        // Liquid neck joining the card to the icon.
+        if (box.bottom < anchor.top - 2 * d) {
+            val cx = anchor.centerX()
+            val topW = anchor.width() * 0.62f; val botW = anchor.width() * 0.36f
+            val neck = android.graphics.Path().apply {
+                moveTo(cx - topW, box.bottom - 2 * d)
+                cubicTo(cx - topW * 0.4f, box.bottom + (anchor.top - box.bottom) * 0.35f, cx - botW, anchor.top - (anchor.top - box.bottom) * 0.3f, cx - botW * 0.6f, anchor.top + 2 * d)
+                lineTo(cx + botW * 0.6f, anchor.top + 2 * d)
+                cubicTo(cx + botW, anchor.top - (anchor.top - box.bottom) * 0.3f, cx + topW * 0.4f, box.bottom + (anchor.top - box.bottom) * 0.35f, cx + topW, box.bottom - 2 * d)
+                close()
+            }
+            p.color = 0xE61A1C24.toInt(); p.alpha = (0xE6 * fade).toInt()
+            c.drawPath(neck, p)
+        }
         // Card
-        p.setShadowLayer(22 * d, 0f, 8 * d, (0x66 * showT).toInt() shl 24)
-        p.color = 0xE61A1C24.toInt(); p.alpha = (0xE6 * showT).toInt()
-        val rr = 26 * d
+        p.setShadowLayer(22 * d, 0f, 8 * d, (0x66 * fade).toInt() shl 24)
+        p.color = 0xE61A1C24.toInt(); p.alpha = (0xE6 * fade).toInt()
         c.drawRoundRect(box, rr, rr, p)
         p.clearShadowLayer()
-        // Pointer down to the icon
-        val path = android.graphics.Path().apply {
-            val px = pointerX.coerceIn(box.left + rr + 10 * d, box.right - rr - 10 * d)
-            moveTo(px - 11 * d, box.bottom - 1); lineTo(px, box.bottom + 11 * d); lineTo(px + 11 * d, box.bottom - 1); close()
-        }
-        c.drawPath(path, p)
-        p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d; p.color = 0x33FFFFFF; p.alpha = (0x33 * showT).toInt()
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d; p.color = 0x33FFFFFF; p.alpha = (0x33 * fade).toInt()
         c.drawRoundRect(box, rr, rr, p)
         p.style = Paint.Style.FILL; p.alpha = 255
-        val shift = 60 * d
-        previewOld?.let { if (slideT < 1f) drawNotes(c, it, box, -slideDir * shift * slideT, (1 - slideT) * showT, d) }
-        drawNotes(c, k, box, slideDir * shift * (1 - slideT), (if (previewOld != null) slideT else 1f) * showT, d)
-        c.restore()
+        // While small, the app's own icon sits in the middle, as if the card is the icon unfolding.
+        val iconA = (1f - o / 0.55f).coerceIn(0f, 1f)
+        if (iconA > 0f) repo.icon(k)?.let {
+            val s2 = min(box.width(), box.height()) * 0.7f
+            it.alpha = (255 * iconA).toInt()
+            it.setBounds((box.centerX() - s2 / 2).toInt(), (box.centerY() - s2 / 2).toInt(), (box.centerX() + s2 / 2).toInt(), (box.centerY() + s2 / 2).toInt())
+            it.draw(c); it.alpha = 255
+        }
+        // Text fades in once the card is mostly open, laid out at full size so it never squashes.
+        val textA = ((o - 0.7f) / 0.3f).coerceIn(0f, 1f)
+        if (textA > 0f) {
+            c.save(); c.clipRect(box)
+            drawNotes(c, k, RectF(full.left, box.top, full.right, box.top + full.height()), 0f, textA, d)
+            c.restore()
+        }
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
