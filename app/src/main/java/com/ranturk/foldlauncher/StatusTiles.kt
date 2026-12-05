@@ -696,7 +696,13 @@ class CleanFace(
         val nh = icon + 58 * d
         if (y + nh <= h) {
             val box = RectF(left, y, left + cw, y + nh)
+            notifBox.set(box)
             glass(c, box, d)
+            if (preview != null && open > 0f) {
+                // The whole panel turns to the same liquid as the card above it.
+                p.clearShadowLayer(); p.color = LIQUID; p.alpha = (0xE6 * open.coerceIn(0f, 1f)).toInt()
+                c.drawRoundRect(box, 30 * d, 30 * d, p); p.alpha = 255
+            }
             val pad = 16 * d
             val pkgs = Badges.activePackages().mapNotNull { pkg -> repo.apps.keys.firstOrNull { it.startsWith("$pkg/") } }
             caps(c, "NOTIFICATIONS", box.left + pad, box.top + pad + 10 * d, d)
@@ -709,8 +715,11 @@ class CleanFace(
                 pkgs.take(fit).forEachIndexed { i, k ->
                     val x = box.left + pad + i * (icon + ig)
                     val top = box.top + pad + 24 * d
-                    repo.icon(k)?.let { it.setBounds(x.toInt(), top.toInt(), (x + icon).toInt(), (top + icon).toInt()); it.draw(c) }
-                    BadgeArt.draw(c, context, x + icon + 4 * d, top - 4 * d, 17 * d, Badges.countFor(listOf(k)))
+                    // The app being previewed lifts up slightly.
+                    val lift = if (k == target) 0.14f * open.coerceIn(0f, 1f) else 0f
+                    val g = icon * lift / 2
+                    repo.icon(k)?.let { it.setBounds((x - g).toInt(), (top - g * 1.6f).toInt(), (x + icon + g).toInt(), (top + icon + g * 0.4f).toInt()); it.draw(c) }
+                    BadgeArt.draw(c, context, x + icon + 4 * d + g, top - 4 * d - g * 1.6f, 17 * d, Badges.countFor(listOf(k)))
                     appHits += RectF(x, top, x + icon, top + icon) to k
                 }
             }
@@ -720,18 +729,42 @@ class CleanFace(
     }
 
     // ---------------------------------------------------------------- Notification preview
-    // The card grows out of the app icon. Sliding to another app pulls it partway back in,
-    // glides over, and blooms out again from the next icon.
+    // Pressing an app turns the notifications panel into liquid: a card wells up out of the panel
+    // through a soft neck that follows your finger on a spring, stretching and bulging as you slide.
+    private val LIQUID = 0xFF1A1C24.toInt()
+    private val notifBox = RectF()
     private var preview: String? = null          // app whose notifications are showing
-    private var open = 0f                        // 0 = folded into the icon, 1 = fully out
-    private val anchorFrom = RectF()
-    private val anchorTo = RectF()
-    private var anchorU = 1f
+    private var target: String? = null           // app under the finger
+    private var prevKey: String? = null          // the one fading out
+    private var fadeT = 1f
+    private var open = 0f                        // 0 = all inside the panel, 1 = fully welled up
     private var pressedApp: String? = null
     private var downX = 0f; private var downY = 0f
     private var anim: android.animation.Animator? = null
-    private var target: String? = null
     private val showPreviewRunnable = Runnable { pressedApp?.let { openPreview(it) } }
+
+    // Spring state (px, px/s)
+    private var neckX = 0f; private var neckV = 0f; private var fingerX = 0f
+    private var cardH = 0f; private var cardHV = 0f
+    private var ripple = 0f
+    private var lastFrame = 0L
+    private val frame = object : Runnable {
+        override fun run() {
+            val now = System.nanoTime()
+            val dt = ((now - lastFrame) / 1e9f).coerceIn(0.001f, 0.032f)
+            lastFrame = now
+            // Underdamped springs: a little wobble, like a liquid settling.
+            val aX = 170f * (fingerX - neckX) - 17f * neckV
+            neckV += aX * dt; neckX += neckV * dt
+            val tH = preview?.let { notesHeight(it) } ?: cardH
+            val aH = 140f * (tH - cardH) - 16f * cardHV
+            cardHV += aH * dt; cardH += cardHV * dt
+            ripple *= (1f - 6f * dt).coerceAtLeast(0f)
+            invalidate()
+            val moving = kotlin.math.abs(neckV) > 2f || kotlin.math.abs(fingerX - neckX) > 0.5f || kotlin.math.abs(cardHV) > 2f || ripple > 0.01f
+            if (preview != null && (moving || open < 1f)) postOnAnimation(this) else if (preview != null) postOnAnimationDelayed(this, 50)
+        }
+    }
 
     private fun iconRect(k: String) = appHits.firstOrNull { it.second == k }?.first
 
@@ -746,33 +779,46 @@ class CleanFace(
             })
         }
 
+    /** Height the card needs for this app's notifications. */
+    private fun notesHeight(k: String): Float {
+        val d = resources.displayMetrics.density
+        val pad = 18 * d
+        val tw = min(width - 32 * d, 560 * d) - pad * 2
+        val notes = NotifStore.byPkg[k.substringBefore('/')].orEmpty()
+        var hgt = pad + 26 * d + 14 * d
+        if (notes.isEmpty()) hgt += 30 * d
+        p.textSize = 14 * d; p.typeface = light
+        notes.take(3).forEach { n -> hgt += 34 * d + wrapText(n.text, tw, if (notes.size == 1) 4 else 2).size * 19 * d + 12 * d }
+        return (hgt + pad * 0.4f).coerceIn(110 * d, 320 * d)
+    }
+
     private fun openPreview(k: String) {
         val r = iconRect(k) ?: return
         parent?.requestDisallowInterceptTouchEvent(true)
         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-        preview = k; target = k
-        anchorFrom.set(r); anchorTo.set(r); anchorU = 1f
+        if (preview == null) { neckX = r.centerX(); neckV = 0f; cardH = notesHeight(k) * 0.6f; cardHV = 0f }
+        fingerX = r.centerX()
+        preview = k; target = k; prevKey = null; fadeT = 1f
         anim?.cancel()
-        anim = openAnim(open, 1f, 420, android.view.animation.OvershootInterpolator(1.1f)).also { it.start() }
+        anim = openAnim(open, 1f, 520, android.view.animation.OvershootInterpolator(1.5f)).also { it.start() }
+        lastFrame = System.nanoTime(); removeCallbacks(frame); postOnAnimation(frame)
     }
 
-    private fun switchPreview(k: String) {
-        if (preview == null || k == target) return
-        val to = iconRect(k) ?: return
+    /** Finger moved along the row: the neck chases it; crossing onto another app swaps the content. */
+    private fun followFinger(x: Float) {
+        if (preview == null) return
+        val first = appHits.firstOrNull()?.first ?: return
+        val last = appHits.last().first
+        fingerX = x.coerceIn(first.left, last.right)
+        val k = nearestApp(x) ?: return
+        if (k == target) return
         target = k
         performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-        // Start gliding from wherever the anchor is right now.
-        val cur = curAnchor()
-        anchorFrom.set(cur); anchorTo.set(to); anchorU = 0f
-        anim?.cancel()
-        val glide = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 420; interpolator = android.view.animation.DecelerateInterpolator(1.5f)
-            addUpdateListener { anchorU = it.animatedValue as Float; invalidate() }
-        }
-        val dip = openAnim(open, 0.42f, 150, android.view.animation.AccelerateInterpolator(1.2f)) { preview = k }
-        val bloom = openAnim(0.42f, 1f, 340, android.view.animation.OvershootInterpolator(1.2f))
-        anim = android.animation.AnimatorSet().apply {
-            play(glide).with(dip); play(bloom).after(dip)
+        ripple = 1f
+        prevKey = preview; preview = k
+        android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 260; interpolator = android.view.animation.DecelerateInterpolator(1.4f)
+            addUpdateListener { fadeT = it.animatedValue as Float; invalidate() }
             start()
         }
     }
@@ -780,15 +826,9 @@ class CleanFace(
     private fun closePreview() {
         if (preview == null) return
         anim?.cancel()
-        anim = openAnim(open, 0f, 230, android.view.animation.AccelerateInterpolator(1.4f)) { preview = null; target = null }.also { it.start() }
-    }
-
-    private fun curAnchor(): RectF {
-        val u = anchorU
-        return RectF(
-            anchorFrom.left + (anchorTo.left - anchorFrom.left) * u, anchorFrom.top + (anchorTo.top - anchorFrom.top) * u,
-            anchorFrom.right + (anchorTo.right - anchorFrom.right) * u, anchorFrom.bottom + (anchorTo.bottom - anchorFrom.bottom) * u,
-        )
+        anim = openAnim(open, 0f, 300, android.view.animation.AnticipateInterpolator(1.2f)) {
+            preview = null; target = null; prevKey = null; removeCallbacks(frame); invalidate()
+        }.also { it.start() }
     }
 
     /** The app whose icon is nearest the finger along the row. */
@@ -856,66 +896,71 @@ class CleanFace(
         return out
     }
 
-    /** Called at the end of onDraw: the card blooming out of the icon. */
+    /** Called at the end of onDraw: the liquid card welling up out of the notifications panel. */
     private fun drawPreview(c: Canvas, d: Float) {
         val k = preview ?: return
         val o = open
-        if (o <= 0.001f) return
-        val row = appHits.firstOrNull()?.first ?: return
-        val anchor = curAnchor()
-        val cw = min(width - 32 * d, 560 * d)
-        val left = (width - cw) / 2
-        val ph = 250 * d
-        val full = RectF(left, row.top - 30 * d - ph, left + cw, row.top - 30 * d)
-        // Interpolate from the icon to the full card. Height leads width a touch, so it rises then spreads.
-        val oy = o.coerceIn(0f, 1.1f)
-        val ox = (o * 1.08f - 0.08f).coerceIn(0f, 1.1f)
-        val box = RectF(
-            anchor.left + (full.left - anchor.left) * ox, anchor.top + (full.top - anchor.top) * oy,
-            anchor.right + (full.right - anchor.right) * ox, anchor.bottom + (full.bottom - anchor.bottom) * oy,
-        )
-        val rr = anchor.width() * 0.26f + (26 * d - anchor.width() * 0.26f) * o.coerceIn(0f, 1f)
+        if (o <= 0.001f || notifBox.isEmpty) return
         val fade = o.coerceIn(0f, 1f)
-        // Dim the rest a little.
+        val boxTop = notifBox.top
+        val gap = 24 * d
+        val cw = notifBox.width()
+        val v = neckV
+        // Card: rises out of the neck, spreads sideways, lags and leans a little behind fast slides.
+        val lag = (-v * 0.018f).coerceIn(-14 * d, 14 * d)
+        val stretch = (kotlin.math.abs(v) * 0.00004f).coerceAtMost(0.04f)
+        val spread = (o * 1.25f - 0.1f).coerceIn(0f, 1.05f)
+        val neckW0 = 56 * d
+        val fullL = notifBox.left + lag - cw * stretch / 2; val fullR = notifBox.right + lag + cw * stretch / 2
+        val left = neckX - neckW0 / 2 + (fullL - (neckX - neckW0 / 2)) * spread
+        val right = neckX + neckW0 / 2 + (fullR - (neckX + neckW0 / 2)) * spread
+        val bottom = boxTop - gap * fade
+        val top = bottom - cardH * o
+        val box = RectF(left, top, right, bottom)
+        val rr = min(28 * d, box.height() / 2)
+        // Dim what's behind.
         p.shader = null; p.color = Color.BLACK; p.alpha = (80 * fade).toInt()
-        c.drawRect(0f, 0f, width.toFloat(), row.top - 10 * d, p)
-        // Liquid neck joining the card to the icon.
-        if (box.bottom < anchor.top - 2 * d) {
-            val cx = anchor.centerX()
-            val topW = anchor.width() * 0.62f; val botW = anchor.width() * 0.36f
-            val neck = android.graphics.Path().apply {
-                moveTo(cx - topW, box.bottom - 2 * d)
-                cubicTo(cx - topW * 0.4f, box.bottom + (anchor.top - box.bottom) * 0.35f, cx - botW, anchor.top - (anchor.top - box.bottom) * 0.3f, cx - botW * 0.6f, anchor.top + 2 * d)
-                lineTo(cx + botW * 0.6f, anchor.top + 2 * d)
-                cubicTo(cx + botW, anchor.top - (anchor.top - box.bottom) * 0.3f, cx + topW * 0.4f, box.bottom + (anchor.top - box.bottom) * 0.35f, cx + topW, box.bottom - 2 * d)
-                close()
-            }
-            p.color = 0xE61A1C24.toInt(); p.alpha = (0xE6 * fade).toInt()
-            c.drawPath(neck, p)
+        c.drawRect(0f, 0f, width.toFloat(), boxTop - 4 * d, p)
+        // Neck: flares into both the card and the panel. Wider when moving fast or just after crossing to a new app.
+        val bulge = (kotlin.math.abs(v) * 0.012f).coerceAtMost(26 * d) + ripple * 16 * d
+        val topW = 40 * d + bulge          // half-width where it meets the card
+        val botW = 46 * d + bulge * 0.6f   // half-width where it meets the panel
+        val waist = 16 * d + bulge * 0.35f
+        val tx = neckX + lag * 0.6f        // top of the neck trails the finger
+        val bx = neckX
+        val my = (bottom + boxTop) / 2
+        val neck = android.graphics.Path().apply {
+            moveTo(tx - topW, bottom - rr * 0.6f)
+            cubicTo(tx - topW * 0.55f, bottom, (tx + bx) / 2 - waist, my - gap * 0.2f, (tx + bx) / 2 - waist, my)
+            cubicTo((tx + bx) / 2 - waist, my + gap * 0.2f, bx - botW * 0.55f, boxTop, bx - botW, boxTop + 18 * d)
+            lineTo(bx + botW, boxTop + 18 * d)
+            cubicTo(bx + botW * 0.55f, boxTop, (tx + bx) / 2 + waist, my + gap * 0.2f, (tx + bx) / 2 + waist, my)
+            cubicTo((tx + bx) / 2 + waist, my - gap * 0.2f, tx + topW * 0.55f, bottom, tx + topW, bottom - rr * 0.6f)
+            close()
         }
-        // Card
-        p.setShadowLayer(22 * d, 0f, 8 * d, (0x66 * fade).toInt() shl 24)
-        p.color = 0xE61A1C24.toInt(); p.alpha = (0xE6 * fade).toInt()
-        c.drawRoundRect(box, rr, rr, p)
+        p.color = LIQUID; p.alpha = (0xE6 * fade).toInt()
+        // Card and neck in one pass so they read as a single body.
+        val body = android.graphics.Path().apply {
+            addRoundRect(box, rr, rr, android.graphics.Path.Direction.CW)
+            op(neck, android.graphics.Path.Op.UNION)
+        }
+        p.setShadowLayer(22 * d, 0f, 8 * d, (0x55 * fade).toInt() shl 24)
+        c.drawPath(body, p)
         p.clearShadowLayer()
-        p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d; p.color = 0x33FFFFFF; p.alpha = (0x33 * fade).toInt()
-        c.drawRoundRect(box, rr, rr, p)
-        p.style = Paint.Style.FILL; p.alpha = 255
-        // While small, the app's own icon sits in the middle, as if the card is the icon unfolding.
-        val iconA = (1f - o / 0.55f).coerceIn(0f, 1f)
-        if (iconA > 0f) repo.icon(k)?.let {
-            val s2 = min(box.width(), box.height()) * 0.7f
-            it.alpha = (255 * iconA).toInt()
-            it.setBounds((box.centerX() - s2 / 2).toInt(), (box.centerY() - s2 / 2).toInt(), (box.centerX() + s2 / 2).toInt(), (box.centerY() + s2 / 2).toInt())
-            it.draw(c); it.alpha = 255
-        }
-        // Text fades in once the card is mostly open, laid out at full size so it never squashes.
-        val textA = ((o - 0.7f) / 0.3f).coerceIn(0f, 1f)
+        // Thin highlight along the top, like light on a liquid surface.
+        c.save(); c.clipPath(body)
+        p.shader = LinearGradient(0f, box.top, 0f, box.top + 40 * d, 0x22FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+        p.alpha = (255 * fade).toInt()
+        c.drawRect(box.left, box.top, box.right, box.top + 40 * d, p)
+        p.shader = null; p.alpha = 255
+        // Content fades in once there's room, laid out at full size so it never squashes.
+        val textA = ((o - 0.65f) / 0.35f).coerceIn(0f, 1f)
         if (textA > 0f) {
-            c.save(); c.clipRect(box)
-            drawNotes(c, k, RectF(full.left, box.top, full.right, box.top + full.height()), 0f, textA, d)
-            c.restore()
+            val content = RectF(notifBox.left + lag, box.top, notifBox.right + lag, box.top + cardH)
+            prevKey?.let { pk -> if (fadeT < 1f) { c.save(); c.translate(0f, -10 * d * fadeT); drawNotes(c, pk, content, 0f, textA * (1 - fadeT), d); c.restore() } }
+            c.save(); c.translate(0f, 10 * d * (1 - fadeT)); drawNotes(c, k, content, 0f, textA * (if (prevKey != null) fadeT else 1f), d); c.restore()
         }
+        c.restore()
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -934,7 +979,7 @@ class CleanFace(
                 if (preview == null && kotlin.math.hypot(e.x - downX, e.y - downY) > slop) {
                     removeCallbacks(showPreviewRunnable); openPreview(pa)
                 }
-                if (preview != null) nearestApp(e.x)?.let { switchPreview(it) }
+                if (preview != null) followFinger(e.x)
                 return true
             }
             MotionEvent.ACTION_CANCEL -> { removeCallbacks(showPreviewRunnable); pressedApp = null; closePreview(); return true }
