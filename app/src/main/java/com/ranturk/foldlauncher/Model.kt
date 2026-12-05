@@ -45,8 +45,9 @@ class Item(
         const val ALARM = "alarm"
         const val SHORTCUT = "shortcut"
         const val LOGO = "logo"
+        const val HALIGHTS = "halights"
         const val MAIL = "mail"
-        val CARDS = setOf(WIDGET, MEDIA, INBOX, CALENDAR, WEATHER, HA)
+        val CARDS = setOf(WIDGET, MEDIA, INBOX, CALENDAR, WEATHER, HA, HALIGHTS)
 
         fun app(key: String) = Item(APP, key = key)
 
