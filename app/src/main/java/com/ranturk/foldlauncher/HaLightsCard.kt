@@ -64,7 +64,7 @@ class HaLightsCard(ctx: Context) : FrameLayout(ctx) {
         val lightObjs = all.filter { it.optString("entity_id").startsWith("light.") && it.optString("state") != "unavailable" }
             .filter { o -> !Regex("(?i)segment\\s*\\d+|dreamview|music mode").containsMatchIn(name(o)) }
         fun groupName(n: String): String = when {
-            Regex("(?i)master\\s*bed").containsMatchIn(n) -> "Master bedroom"
+            Regex("(?i)master\\s*bed|nightstand").containsMatchIn(n) -> "Master bedroom"
             Regex("(?i)bath").containsMatchIn(n) -> "Bathroom"
             else -> n.replace(Regex("(?i)\\s*(\\d+|left|right|light\\s*\\d+|bulb\\s*\\d*)$"), "").trim().ifBlank { n }
         }
@@ -79,7 +79,8 @@ class HaLightsCard(ctx: Context) : FrameLayout(ctx) {
             Entry(g, "light", list.map { it.optString("entity_id") }, on.isNotEmpty(), pct.coerceIn(if (on.isEmpty()) 0 else 1, 100), list.all { dimmable(it) })
         }
         val switches = all.filter { o ->
-            o.optString("entity_id").startsWith("switch.") && Regex("(?i)kitchen|dining|dinning|living").containsMatchIn(name(o))
+            o.optString("entity_id").startsWith("switch.") && Regex("(?i)kitchen|dining|dinning|living").containsMatchIn(name(o)) &&
+                !Regex("(?i)child lock|purifier|music mode|^living room switch$").containsMatchIn(name(o))
         }.map { Entry(name(it), "switch", listOf(it.optString("entity_id")), it.optString("state") == "on", 100, false) }
         return (lights + switches).sortedBy { it.name.lowercase() }
     }

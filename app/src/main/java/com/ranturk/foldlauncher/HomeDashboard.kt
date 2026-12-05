@@ -130,7 +130,7 @@ object HomeDashboard {
         c.drawCircle(cx + s * 0.36f, cy - s * 0.11f, s * 0.11f, p)
     }
 
-    private class Light(val name: String, val domain: String, val ids: List<String>, var on: Boolean, var pct: Int, val dimmable: Boolean)
+    private class Light(val name: String, val domain: String, val ids: List<String>, var on: Boolean, var pct: Int, val dimmable: Boolean, val offline: Boolean = false)
 
     fun show(ctx: Context, onClose: () -> Unit = {}) {
         val main = Handler(Looper.getMainLooper())
@@ -223,10 +223,11 @@ object HomeDashboard {
         fun render(all: List<JSONObject>) {
             body.removeAllViews()
             // ---- Lights
-            val lightObjs = all.filter { it.optString("entity_id").startsWith("light.") && it.optString("state") != "unavailable" }
+            // Offline lights still show (greyed) so you can see they exist.
+            val lightObjs = all.filter { it.optString("entity_id").startsWith("light.") }
                 .filter { !Regex("(?i)segment\\s*\\d+|dreamview|music mode").containsMatchIn(name(it)) }
             fun groupName(n: String) = when {
-                Regex("(?i)master\\s*bed").containsMatchIn(n) -> "Master bedroom"
+                Regex("(?i)master\\s*bed|nightstand").containsMatchIn(n) -> "Master bedroom"
                 Regex("(?i)bath").containsMatchIn(n) -> "Bathroom"
                 else -> n.replace(Regex("(?i)\\s*(\\d+|left|right|light\\s*\\d+|bulb\\s*\\d*)$"), "").trim().ifBlank { n }
             }
@@ -238,10 +239,12 @@ object HomeDashboard {
             val lights = lightObjs.groupBy { groupName(name(it)) }.map { (g, list) ->
                 val on = list.filter { it.optString("state") == "on" }
                 val pct = on.maxOfOrNull { (it.optJSONObject("attributes")?.optInt("brightness", 255) ?: 255) * 100 / 255 } ?: 0
-                Light(g, "light", list.map { it.optString("entity_id") }, on.isNotEmpty(), pct.coerceIn(if (on.isEmpty()) 0 else 1, 100), list.all { dimmable(it) })
-            }.sortedBy { it.name.lowercase() }
+                Light(g, "light", list.map { it.optString("entity_id") }, on.isNotEmpty(), pct.coerceIn(if (on.isEmpty()) 0 else 1, 100),
+                    list.all { dimmable(it) }, list.all { it.optString("state") == "unavailable" })
+            }.sortedWith(compareBy({ it.offline }, { it.name.lowercase() }))
             val switches = all.filter { o -> o.optString("entity_id").startsWith("switch.") &&
-                Regex("(?i)kitchen|dining|dinning|living").containsMatchIn(name(o)) }
+                Regex("(?i)kitchen|dining|dinning|living").containsMatchIn(name(o)) &&
+                !Regex("(?i)child lock|purifier|music mode|^living room switch$").containsMatchIn(name(o)) }
                 .map { Light(name(it), "switch", listOf(it.optString("entity_id")), it.optString("state") == "on", 100, false) }
                 .sortedBy { it.name.lowercase() }
             val onCount = (lights + switches).count { it.on }
@@ -390,7 +393,7 @@ object HomeDashboard {
                     render(all.map { o -> if (list.any { l -> o.optString("entity_id") in l.ids }) JSONObject(o.toString()).put("state", "off") else o })
                 })
                 list.forEach { l ->
-                    body.addView(LightRow(ctx, l.name, l.on, l.pct, l.dimmable, if (l.domain == "switch") R.drawable.ic_power else R.drawable.ic_bulb) { on, pct ->
+                    body.addView(LightRow(ctx, l.name, l.on, l.pct, l.dimmable, if (l.domain == "switch") R.drawable.ic_power else R.drawable.ic_bulb, l.offline) { on, pct ->
                         l.on = on; l.pct = pct
                         for (id in l.ids) when {
                             !on || pct == 0 -> call(l.domain, "turn_off", id)
@@ -438,7 +441,7 @@ object HomeDashboard {
  */
 class LightRow(
     ctx: Context, private val title: String, private var on: Boolean, private var pct: Int,
-    private val dimmable: Boolean, iconRes: Int, private val onChange: (Boolean, Int) -> Unit,
+    private val dimmable: Boolean, iconRes: Int, private val offline: Boolean = false, private val onChange: (Boolean, Int) -> Unit,
 ) : View(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val icon = ctx.getDrawable(iconRes)?.mutate()
@@ -457,6 +460,8 @@ class LightRow(
             start()
         }
     }
+
+    init { if (offline) alpha = 0.45f }
 
     override fun onDraw(c: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
@@ -484,7 +489,7 @@ class LightRow(
         icon?.setBounds((ix + (ib - isz) / 2).toInt(), (iy + (ib - isz) / 2).toInt(), (ix + (ib + isz) / 2).toInt(), (iy + (ib + isz) / 2).toInt())
         icon?.draw(c)
         // Name and status
-        val status = if (!on) "Off" else if (dimmable) "$pct%" else "On"
+        val status = if (offline) "Offline" else if (!on) "Off" else if (dimmable) "$pct%" else "On"
         p.textSize = dp(13).toFloat(); p.typeface = Typeface.DEFAULT_BOLD; p.textAlign = Paint.Align.RIGHT
         val statusOnFill = on && shown * w > w - dp(70)
         p.color = if (statusOnFill) 0xFF3A2500.toInt() else 0xFFB8BEC8.toInt()
@@ -502,6 +507,7 @@ class LightRow(
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (offline) return false
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; sliding = false; parent?.requestDisallowInterceptTouchEvent(false); return true }
             MotionEvent.ACTION_MOVE -> {
