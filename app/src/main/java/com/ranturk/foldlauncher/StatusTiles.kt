@@ -428,3 +428,108 @@ class DeskCalendarCard(ctx: Context, private val onTap: () -> Unit) : View(ctx) 
         return true
     }
 }
+
+/**
+ * The calm home you get after pinching out: a nearly see-through glass card with a big clock,
+ * the date and the current weather. Uses the weather the launcher already downloaded.
+ */
+class CleanFace(ctx: Context, private val onClock: () -> Unit) : View(ctx) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val thin = Typeface.create("sans-serif-thin", Typeface.NORMAL)
+    private val light = Typeface.create("sans-serif-light", Typeface.NORMAL)
+    private val card = RectF()
+    private val tick = object : Runnable {
+        override fun run() { invalidate(); postDelayed(this, 1000L * (60 - (System.currentTimeMillis() / 1000 % 60)).coerceAtLeast(1)) }
+    }
+
+    private data class Wx(val temp: Int, val text: String, val hi: Int, val lo: Int, val icon: Int)
+
+    private fun weather(): Wx? = try {
+        val o = org.json.JSONObject(Prefs.sp(context).getString("weather_json", null) ?: "")
+        val cur = o.getJSONObject("current"); val dd = o.getJSONObject("daily")
+        val code = cur.optInt("weather_code"); val day = cur.optInt("is_day", 1) == 1
+        Wx(Math.round(cur.optDouble("temperature_2m")).toInt(),
+            when (code) {
+                0 -> "Clear"; 1, 2 -> "Partly cloudy"; 3 -> "Cloudy"; 45, 48 -> "Fog"; in 51..57 -> "Drizzle"
+                in 61..67 -> "Rain"; in 71..77 -> "Snow"; in 80..82 -> "Showers"; 85, 86 -> "Snow showers"; in 95..99 -> "Thunderstorms"; else -> ""
+            },
+            Math.round(dd.getJSONArray("temperature_2m_max").optDouble(0)).toInt(),
+            Math.round(dd.getJSONArray("temperature_2m_min").optDouble(0)).toInt(),
+            when (code) {
+                0, 1 -> if (day) R.drawable.ic_sun else R.drawable.ic_moon
+                in 51..67, in 80..82 -> R.drawable.ic_rain
+                in 71..77, 85, 86 -> R.drawable.ic_snow
+                in 95..99 -> R.drawable.ic_flash
+                else -> R.drawable.ic_cloud
+            })
+    } catch (e: Exception) { null }
+
+    override fun onDraw(c: Canvas) {
+        val d = resources.displayMetrics.density
+        val w = width.toFloat(); val h = height.toFloat()
+        val now = Calendar.getInstance()
+        val wx = weather()
+        val cw = min(w - 32 * d, 560 * d)
+        val left = (w - cw) / 2
+        val timeSize = min(cw * 0.3f, 120 * d)
+        val cardH = timeSize * 1.15f + 34 * d + (if (wx != null) 70 * d else 0f) + 36 * d
+        card.set(left, 0f, left + cw, cardH.coerceAtMost(h))
+        val r = 34 * d
+        // Barely-there glass.
+        p.color = 0x14FFFFFF
+        c.drawRoundRect(card, r, r, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d; p.color = 0x2EFFFFFF
+        c.drawRoundRect(card, r, r, p)
+        p.style = Paint.Style.FILL
+        p.setShadowLayer(10 * d, 0f, 2 * d, 0x40000000)
+        val cx = card.centerX()
+        // Time
+        p.textAlign = Paint.Align.CENTER; p.color = Color.WHITE; p.typeface = thin; p.textSize = timeSize
+        val h24 = DateFormat.is24HourFormat(context)
+        val tTop = card.top + 22 * d
+        c.drawText(DateFormat.format(if (h24) "HH:mm" else "h:mm", now).toString(), cx, tTop - p.ascent() * 0.86f, p)
+        val dateY = tTop + timeSize * 1.02f + 10 * d
+        // Date
+        p.typeface = light; p.textSize = 19 * d; p.color = 0xE6FFFFFF.toInt()
+        c.drawText(DateFormat.format("EEEE, MMMM d", now).toString(), cx, dateY, p)
+        // Weather
+        if (wx != null) {
+            val y = dateY + 22 * d
+            p.clearShadowLayer()
+            p.color = 0x24FFFFFF
+            c.drawRect(cx - cw * 0.3f, y, cx + cw * 0.3f, y + 1 * d, p)
+            p.setShadowLayer(10 * d, 0f, 2 * d, 0x40000000)
+            val rowY = y + 38 * d
+            val tempTxt = "${wx.temp}°"
+            p.typeface = light; p.textSize = 34 * d
+            val tempW = p.measureText(tempTxt)
+            p.textSize = 15 * d
+            val sub = listOf(wx.text, "H ${wx.hi}°  L ${wx.lo}°").filter { it.isNotBlank() }
+            val subW = sub.maxOf { p.measureText(it) }
+            val ic = 30 * d
+            val total = ic + 12 * d + tempW + 16 * d + subW
+            var x = cx - total / 2
+            context.getDrawable(wx.icon)?.mutate()?.let {
+                it.setTint(Color.WHITE)
+                it.setBounds(x.toInt(), (rowY - ic / 2).toInt(), (x + ic).toInt(), (rowY + ic / 2).toInt())
+                it.draw(c)
+            }
+            x += ic + 12 * d
+            p.textAlign = Paint.Align.LEFT; p.color = Color.WHITE; p.textSize = 34 * d
+            c.drawText(tempTxt, x, rowY - (p.descent() + p.ascent()) / 2, p)
+            x += tempW + 16 * d
+            p.textSize = 15 * d; p.color = 0xCCFFFFFF.toInt()
+            sub.forEachIndexed { i, s -> c.drawText(s, x, rowY - 4 * d + i * 20 * d - (if (sub.size == 1) -8 * d else 0f), p) }
+        }
+        p.clearShadowLayer()
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (!card.contains(e.x, e.y)) return false
+        if (e.actionMasked == MotionEvent.ACTION_UP && e.eventTime - e.downTime < 400) onClock()
+        return true
+    }
+
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); post(tick) }
+    override fun onDetachedFromWindow() { removeCallbacks(tick); super.onDetachedFromWindow() }
+}
