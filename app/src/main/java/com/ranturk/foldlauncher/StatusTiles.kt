@@ -772,6 +772,32 @@ class CleanFace(
     private var edgesReady = false
     private var cardH = 0f; private var cardHV = 0f
     private var ripple = 0f
+    // Glass wobble: the card's top/bottom edges, its sides, and the panel's top edge all ring like struck glass.
+    private val cardTop = JellyEdge(9); private val cardBot = JellyEdge(9); private val panelTop = JellyEdge(9)
+    private var sideL = 0f; private var sideLV = 0f; private var sideR = 0f; private var sideRV = 0f
+    private var overCard = false; private var overX = 0f; private var overY = 0f
+    private var armT = 0f                                  // 0..1 glow while the finger rests on the card
+    private val noteHits = ArrayList<Pair<RectF, NotifStore.Note>>()
+
+    /** Strike the glass: a wave runs across both shapes and the sides bounce. */
+    private fun kickJelly(strength: Float) {
+        val d = resources.displayMetrics.density
+        val v = 260 * d * strength
+        cardTop.kick { i -> v * (0.6f + 0.4f * kotlin.math.sin(i * 1.3f)) }
+        cardBot.kick { i -> -v * 0.5f * kotlin.math.cos(i * 0.9f) }
+        panelTop.kick { i -> v * 0.45f * kotlin.math.sin(i * 1.1f + 0.5f) }
+        sideLV += v * 0.35f; sideRV += v * 0.35f
+    }
+
+    /** Opens the notification under the finger (or the newest one) the way the shade would. */
+    private fun openNotification(x: Float, y: Float) {
+        val k = preview ?: return
+        val note = noteHits.firstOrNull { it.first.contains(x, y) }?.second
+            ?: NotifStore.byPkg[k.substringBefore('/')].orEmpty().firstOrNull()
+        performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
+        val pi = note?.content
+        if (pi == null || !sendPending(context, pi)) repo.launch(k, this)
+    }
     private var lastFrame = 0L
     private val frame = object : Runnable {
         override fun run() {
@@ -804,10 +830,42 @@ class CleanFace(
             val tH = preview?.let { notesHeight(it) } ?: cardH
             cardHV += (140f * (tH - cardH) - 16f * cardHV) * dt; cardH += cardHV * dt
             ripple *= (1f - 5f * dt).coerceAtLeast(0f)
+            armT += ((if (overCard) 1f else 0f) - armT) * (1f - kotlin.math.exp(-12f * dt))
+            // Glass edges, in small sub-steps so the stiff springs stay stable.
+            run {
+                val d = resources.displayMetrics.density
+                val fade = open.coerceIn(0f, 1f)
+                val w = (cardR - cardL).coerceAtLeast(1f)
+                val pw = notifBox.width().coerceAtLeast(1f)
+                val neckTop = chainX[CHAIN - 1]
+                val neckSpeed = kotlin.math.abs(chainV[CHAIN - 1])
+                fun bump(pos: Float, center: Float, width: Float) = kotlin.math.exp(-((pos - center) / width).let { it * it })
+                val kE = 420f; val tE = 900f; val dE = 6f
+                val sub = 4; val sdt = dt / sub
+                repeat(sub) {
+                    // The neck tugs the card's underside down into a dimple and pulls the panel's top up toward it.
+                    cardBot.step(sdt, kE, tE, dE) { i ->
+                        val x = cardL + w * i / (cardBot.n - 1f)
+                        kE * (6 * d + (neckSpeed * 0.006f).coerceAtMost(8 * d)) * fade * bump(x, neckTop, 46 * d)
+                    }
+                    panelTop.step(sdt, kE, tE, dE) { i ->
+                        val x = notifBox.left + pw * i / (panelTop.n - 1f)
+                        kE * (5 * d + (kotlin.math.abs(chainV[0]) * 0.005f).coerceAtMost(7 * d)) * fade * bump(x, chainX[0], 44 * d)
+                    }
+                    // Resting a finger on the card swells it gently toward the finger.
+                    cardTop.step(sdt, kE, tE, dE) { i -> kE * 3 * d * armT * bump(cardL + w * i / (cardTop.n - 1f), fingerX, 120 * d) }
+                }
+                val tl = (-cardLV * 0.02f).coerceIn(-10 * d, 10 * d) + 3 * d * armT
+                val tr = (cardRV * 0.02f).coerceIn(-10 * d, 10 * d) + 3 * d * armT
+                sideLV += (300f * (tl - sideL) - 9f * sideLV) * dt; sideL += sideLV * dt
+                sideRV += (300f * (tr - sideR) - 9f * sideRV) * dt; sideR += sideRV * dt
+            }
             invalidate()
             val moving = chainV.any { kotlin.math.abs(it) > 2f } || kotlin.math.abs(fingerX - chainX[0]) > 0.5f ||
                 kotlin.math.abs(cardHV) > 2f || kotlin.math.abs(cardLV) > 2f || kotlin.math.abs(cardRV) > 2f ||
-                ripple > 0.01f || kotlin.math.abs(openTarget - open) > 0.002f || kotlin.math.abs(openV) > 0.02f
+                ripple > 0.01f || kotlin.math.abs(openTarget - open) > 0.002f || kotlin.math.abs(openV) > 0.02f ||
+                cardTop.vel.any { kotlin.math.abs(it) > 3f } || cardBot.vel.any { kotlin.math.abs(it) > 3f } || panelTop.vel.any { kotlin.math.abs(it) > 3f } ||
+                kotlin.math.abs(sideLV) > 2f || kotlin.math.abs(sideRV) > 2f || kotlin.math.abs((if (overCard) 1f else 0f) - armT) > 0.01f
             if (moving) postOnAnimation(this) else postOnAnimationDelayed(this, 50)
         }
     }
@@ -846,6 +904,7 @@ class CleanFace(
         parent?.requestDisallowInterceptTouchEvent(true)
         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
         if (preview == null) {
+            cardTop.reset(); cardBot.reset(); panelTop.reset(); sideL = 0f; sideLV = 0f; sideR = 0f; sideRV = 0f; armT = 0f; overCard = false
             chainX.fill(r.centerX()); chainV.fill(0f); neckX = r.centerX(); neckV = 0f
             cardH = notesHeight(k) * 0.7f; cardHV = 0f; edgesReady = false; open = 0f; openV = 0f
         }
@@ -866,6 +925,7 @@ class CleanFace(
         target = k
         performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
         ripple = 1f
+        kickJelly(0.6f)
         prevKey = preview; preview = k
         android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 260; interpolator = android.view.animation.DecelerateInterpolator(1.4f)
@@ -934,9 +994,10 @@ class CleanFace(
         val rc = node.beginRecording()
         rc.translate(0f, -top.toInt().toFloat())
         val g = gooPaint
-        rc.drawRoundRect(notifBox, 30 * d, 30 * d, g)
+        rc.drawPath(jellyRect(notifBox, 30 * d, panelTop, null, 0f, 0f), g)
         val rr = min(28 * d, box.height() / 2)
-        if (box.height() > 1f) rc.drawRoundRect(box, rr, rr, g)
+        if (box.height() > 2 * rr + 2f) rc.drawPath(jellyRect(box, rr, cardTop, cardBot, sideL, sideR), g)
+        else if (box.height() > 1f) rc.drawRoundRect(box, rr, rr, g)
         // The neck: drops from the panel up to the card, thick at both ends and pinched in the middle.
         // Fast slides and app switches swell them, like a stream bulging.
         val profile = floatArrayOf(24f, 16f, 12f, 16f, 24f)
@@ -962,6 +1023,14 @@ class CleanFace(
             p.alpha = (255 * fade).toInt()
             c.drawRect(box.left, box.top, box.right, box.top + 36 * d, p)
             p.shader = null; p.alpha = 255
+            // While armed, the card lights up softly under the finger: "let go to open".
+            if (armT > 0.01f) {
+                p.shader = android.graphics.RadialGradient(overX.coerceIn(box.left, box.right), overY.coerceIn(box.top, box.bottom), box.width() * 0.6f,
+                    0x2EFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+                p.alpha = (255 * armT * fade).toInt()
+                c.drawRect(box, p)
+                p.shader = null; p.alpha = 255
+            }
             c.restore()
         }
         gooDrawn = true
@@ -982,7 +1051,8 @@ class CleanFace(
         c.clipPath(android.graphics.Path().apply { addRoundRect(box, rr, rr, android.graphics.Path.Direction.CW) })
         val content = RectF(cx - cw / 2, box.top, cx + cw / 2, box.top + cardH)
         prevKey?.let { pk -> if (fadeT < 1f) { c.save(); c.translate(0f, -10 * d * fadeT); drawNotes(c, pk, content, 0f, textA * (1 - fadeT), d); c.restore() } }
-        c.save(); c.translate(0f, 10 * d * (1 - fadeT)); drawNotes(c, k, content, 0f, textA * (if (prevKey != null) fadeT else 1f), d); c.restore()
+        noteHits.clear()
+        c.save(); c.translate(0f, 10 * d * (1 - fadeT)); drawNotes(c, k, content, 0f, textA * (if (prevKey != null) fadeT else 1f), d, record = true); c.restore()
         c.restore()
     }
 
@@ -995,7 +1065,7 @@ class CleanFace(
     }
 
     /** Draws one app's notifications into [box], shifted by [dx] and faded by [alpha]. */
-    private fun drawNotes(c: Canvas, k: String, box: RectF, dx: Float, alpha: Float, d: Float) {
+    private fun drawNotes(c: Canvas, k: String, box: RectF, dx: Float, alpha: Float, d: Float, record: Boolean = false) {
         if (alpha <= 0f) return
         val a = (alpha * 255).toInt()
         val pad = 18 * d
@@ -1032,7 +1102,9 @@ class CleanFace(
             p.textAlign = Paint.Align.LEFT; p.textSize = 14 * d; p.alpha = (a * 0.85f).toInt()
             val lines = wrapText(note.text, tw, if (notes.size == 1) 4 else 2)
             lines.forEachIndexed { li, l -> c.drawText(l, box.left + pad, y + 34 * d + li * 19 * d, p) }
-            y += 34 * d + lines.size * 19 * d + 12 * d
+            val rowEnd = y + 34 * d + lines.size * 19 * d + 12 * d
+            if (record) noteHits += RectF(box.left, y - 7 * d, box.right, rowEnd - 5 * d) to note
+            y = rowEnd
         }
         c.restore()
         p.alpha = 255
@@ -1134,14 +1206,30 @@ class CleanFace(
                 if (preview == null && kotlin.math.hypot(e.x - downX, e.y - downY) > slop) {
                     removeCallbacks(showPreviewRunnable); openPreview(pa)
                 }
-                if (preview != null) followFinger(e.x)
+                if (preview != null) {
+                    // Sliding up onto the card arms it: let go there to open the notification.
+                    val over = open > 0.6f && e.y < notifBox.top - 6 * resources.displayMetrics.density &&
+                        e.x > cardBox.left - 20 * resources.displayMetrics.density && e.x < cardBox.right + 20 * resources.displayMetrics.density &&
+                        e.y > cardBox.top - 30 * resources.displayMetrics.density
+                    if (over != overCard) {
+                        overCard = over
+                        performHapticFeedback(if (over) android.view.HapticFeedbackConstants.GESTURE_START else android.view.HapticFeedbackConstants.CLOCK_TICK)
+                        kickJelly(if (over) 1f else 0.5f)
+                    }
+                    overX = e.x; overY = e.y
+                    if (!over && e.y > notifBox.top - 40 * resources.displayMetrics.density) followFinger(e.x)
+                }
                 return true
             }
-            MotionEvent.ACTION_CANCEL -> { removeCallbacks(showPreviewRunnable); pressedApp = null; closePreview(); return true }
+            MotionEvent.ACTION_CANCEL -> { removeCallbacks(showPreviewRunnable); pressedApp = null; overCard = false; closePreview(); return true }
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(showPreviewRunnable)
                 pressedApp = null
-                if (preview != null) { closePreview(); return true }
+                if (preview != null) {
+                    if (overCard) openNotification(e.x, e.y)
+                    overCard = false
+                    closePreview(); return true
+                }
             }
         }
         if (e.actionMasked == MotionEvent.ACTION_UP && e.eventTime - e.downTime < 400) {
@@ -1178,4 +1266,62 @@ class CleanFace(
 
     /** After a permission is granted. */
     fun reload() { loadEvents(); fetchWeather(); invalidate() }
+}
+
+/**
+ * A springy edge: a row of points that each spring back to rest and pull on their neighbours,
+ * so a poke travels along the edge as a wave and rings down like a struck sheet of glass.
+ * Offsets are in px; positive means outward from the shape.
+ */
+internal class JellyEdge(val n: Int) {
+    val off = FloatArray(n); val vel = FloatArray(n)
+    fun step(dt: Float, k: Float, tension: Float, damp: Float, force: (Int) -> Float) {
+        for (i in 0 until n) {
+            val l = if (i > 0) off[i - 1] else 0f
+            val r = if (i < n - 1) off[i + 1] else 0f
+            val a = -k * off[i] + tension * (l + r - 2 * off[i]) - damp * vel[i] + force(i)
+            vel[i] += a * dt
+        }
+        for (i in 0 until n) off[i] += vel[i] * dt
+    }
+    fun kick(v: (Int) -> Float) { for (i in 0 until n) vel[i] += v(i) }
+    fun reset() { off.fill(0f); vel.fill(0f) }
+    fun active() = off.any { kotlin.math.abs(it) > 0.3f } || vel.any { kotlin.math.abs(it) > 3f }
+}
+
+/**
+ * A rounded rectangle whose four edges ripple. [top]/[bottom] move each edge's points up/down (outward
+ * positive), [left]/[right] bulge each side. Edges are drawn as smooth curves through the midpoints.
+ */
+internal fun jellyRect(r: RectF, rr: Float, top: JellyEdge?, bottom: JellyEdge?, left: Float, right: Float): android.graphics.Path {
+    val p = android.graphics.Path()
+    fun xs(e: JellyEdge, i: Int) = r.left + rr + (r.width() - 2 * rr) * i / (e.n - 1f)
+    val tOff = { i: Int -> top?.off?.get(i) ?: 0f }
+    val bOff = { i: Int -> bottom?.off?.get(i) ?: 0f }
+    val tn = top?.n ?: 2; val bn = bottom?.n ?: 2
+    fun tx(i: Int) = if (top != null) xs(top, i) else r.left + rr + (r.width() - 2 * rr) * i / (tn - 1f)
+    fun bx(i: Int) = if (bottom != null) xs(bottom, i) else r.left + rr + (r.width() - 2 * rr) * i / (bn - 1f)
+    // Top edge, left to right.
+    p.moveTo(r.left, r.top + rr)
+    p.quadTo(r.left, r.top - tOff(0), tx(0), r.top - tOff(0))
+    for (i in 0 until tn - 1) {
+        val mx = (tx(i) + tx(i + 1)) / 2; val my = r.top - (tOff(i) + tOff(i + 1)) / 2
+        p.quadTo(tx(i), r.top - tOff(i), mx, my)
+    }
+    p.quadTo(tx(tn - 1), r.top - tOff(tn - 1), tx(tn - 1), r.top - tOff(tn - 1))
+    p.quadTo(r.right, r.top - tOff(tn - 1), r.right, r.top + rr)
+    // Right side bulge.
+    p.quadTo(r.right + right * 2, r.centerY(), r.right, r.bottom - rr)
+    // Bottom edge, right to left.
+    p.quadTo(r.right, r.bottom + bOff(bn - 1), bx(bn - 1), r.bottom + bOff(bn - 1))
+    for (i in bn - 1 downTo 1) {
+        val mx = (bx(i) + bx(i - 1)) / 2; val my = r.bottom + (bOff(i) + bOff(i - 1)) / 2
+        p.quadTo(bx(i), r.bottom + bOff(i), mx, my)
+    }
+    p.quadTo(bx(0), r.bottom + bOff(0), bx(0), r.bottom + bOff(0))
+    p.quadTo(r.left, r.bottom + bOff(0), r.left, r.bottom - rr)
+    // Left side bulge.
+    p.quadTo(r.left - left * 2, r.centerY(), r.left, r.top + rr)
+    p.close()
+    return p
 }

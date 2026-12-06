@@ -64,8 +64,11 @@ class HaHomeTile(ctx: Context, private val live: Boolean = false) : View(ctx) {
         Thread {
             val arr = try { JSONArray(HomeAssistant.get(context, "/api/states") ?: "[]") } catch (e: Exception) { JSONArray() }
             val all = (0 until arr.length()).map { arr.getJSONObject(it) }
-            val n = all.count { it.optString("entity_id").startsWith("light.") && it.optString("state") == "on" &&
-                !Regex("(?i)segment\\s*\\d+").containsMatchIn(it.optJSONObject("attributes")?.optString("friendly_name") ?: "") }
+            val n = all.count {
+                val id = it.optString("entity_id"); val nm = it.optJSONObject("attributes")?.optString("friendly_name") ?: ""
+                it.optString("state") == "on" && ((id.startsWith("light.") && !Regex("(?i)segment\\s*\\d+").containsMatchIn(nm)) ||
+                    (id.startsWith("switch.") && Regex("(?i)christmas|holiday|string lights|fairy").containsMatchIn(nm)))
+            }
             val lock = all.filter { it.optString("entity_id").startsWith("lock.") }
                 .let { l -> l.firstOrNull { (it.optJSONObject("attributes")?.optString("friendly_name") ?: "").contains("front", true) } ?: l.firstOrNull() }
             val climate = all.firstOrNull { it.optString("entity_id").startsWith("climate.") }
@@ -256,7 +259,37 @@ object HomeDashboard {
         val d = Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         d.requestWindowFeature(Window.FEATURE_NO_TITLE)
         d.window?.setBackgroundDrawable(ColorDrawable(0x99000000.toInt()))
-        val root = FrameLayout(ctx)
+        lateinit var sheetRef: View
+        val zone = ctx.dp(90).toFloat()
+        // Swipe up from the bottom edge to close: the sheet follows the finger, then flies away or springs back.
+        val root = object : FrameLayout(ctx) {
+            var startY = -1f; var dragging = false
+            fun nearBottom(y: Float) = y > height - zone || (sheetRef.bottom > 0 && y > sheetRef.bottom - zone)
+            override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { startY = if (nearBottom(e.y)) e.y else -1f; dragging = false }
+                    MotionEvent.ACTION_MOVE -> if (startY >= 0 && startY - e.y > ctx.dp(14)) { dragging = true; return true }
+                }
+                return false
+            }
+            override fun onTouchEvent(e: MotionEvent): Boolean {
+                if (!dragging) return super.onTouchEvent(e)
+                val dy = (e.y - startY).coerceAtMost(0f)
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> { sheetRef.translationY = dy; sheetRef.alpha = 1f + dy / (height * 1.4f) }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        dragging = false
+                        if (-dy > ctx.dp(110)) {
+                            sheetRef.animate().translationY(-height.toFloat()).alpha(0f).setDuration(260)
+                                .setInterpolator(PathInterpolator(0.4f, 0f, 1f, 1f)).withEndAction { d.dismiss() }.start()
+                        } else {
+                            sheetRef.animate().translationY(0f).alpha(1f).setDuration(320).setInterpolator(android.view.animation.OvershootInterpolator(1.2f)).start()
+                        }
+                    }
+                }
+                return true
+            }
+        }
         val sheet = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply { setColor(BG); cornerRadius = ctx.dp(32).toFloat() }
@@ -266,6 +299,7 @@ object HomeDashboard {
         root.addView(sheet, FrameLayout.LayoutParams(w, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER_HORIZONTAL).apply {
             topMargin = ctx.dp(36); bottomMargin = ctx.dp(20)
         })
+        sheetRef = sheet
         root.setOnClickListener { d.dismiss() }
         sheet.isClickable = true
 
@@ -281,6 +315,17 @@ object HomeDashboard {
                 c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), dp(12).toFloat(), dp(12).toFloat(), pp)
                 pp.shader = null
                 drawHaMark(c, width / 2f, height / 2f, width * 0.56f, pp, resources.displayMetrics.density)
+            }
+        }
+        // Tapping the logo opens the Home Assistant app (or the web UI if the app isn't installed).
+        logo.setOnClickListener {
+            it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+            val pm = ctx.packageManager
+            val launch = listOf("io.homeassistant.companion.android", "io.homeassistant.companion.android.minimal")
+                .firstNotNullOfOrNull { p -> pm.getLaunchIntentForPackage(p) }
+                ?: HomeAssistant.baseUrl(ctx)?.let { u -> android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(u)) }
+            if (launch != null) {
+                try { ctx.startActivity(launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); d.dismiss() } catch (_: Exception) {}
             }
         }
         header.addView(logo, LinearLayout.LayoutParams(ctx.dp(42), ctx.dp(42)))
@@ -301,6 +346,11 @@ object HomeDashboard {
         val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(ctx.dp(16), ctx.dp(6), ctx.dp(16), ctx.dp(28)) }
         scroll.addView(body)
         sheet.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        // Grab handle hinting at swipe-up-to-close.
+        sheet.addView(FrameLayout(ctx).apply {
+            addView(View(ctx).apply { background = GradientDrawable().apply { setColor(0x59FFFFFF); cornerRadius = ctx.dp(3).toFloat() } },
+                FrameLayout.LayoutParams(ctx.dp(44), ctx.dp(5), Gravity.CENTER))
+        }, LinearLayout.LayoutParams(-1, ctx.dp(26)))
 
         fun call(domain: String, service: String, id: String, extra: JSONObject? = null) =
             Thread { HomeAssistant.service(ctx, domain, service, id, extra) }.start()
@@ -360,8 +410,14 @@ object HomeDashboard {
                 val pct = on.maxOfOrNull { (it.optJSONObject("attributes")?.optInt("brightness", 255) ?: 255) * 100 / 255 } ?: 0
                 Light(g, "light", list.map { it.optString("entity_id") }, on.isNotEmpty(), pct.coerceIn(if (on.isEmpty()) 0 else 1, 100),
                     list.all { dimmable(it) }, list.all { it.optString("state") == "unavailable" })
+            }.let { ls ->
+                // Smart plugs that are really lights (Christmas lights) sit in the Lights list too.
+                ls + all.filter { o -> o.optString("entity_id").startsWith("switch.") && Regex("(?i)christmas|holiday|string lights|fairy").containsMatchIn(name(o)) }
+                    .map { o -> Light(name(o).replace(Regex("(?i)\\s*switch$"), "").replaceFirstChar { it.uppercase() }, "switch", listOf(o.optString("entity_id")),
+                        o.optString("state") == "on", 100, false, o.optString("state") == "unavailable") }
             }.sortedWith(compareBy({ it.offline }, { it.name.lowercase() }))
             val switches = all.filter { o -> o.optString("entity_id").startsWith("switch.") &&
+                !Regex("(?i)christmas|holiday|string lights|fairy").containsMatchIn(name(o)) &&
                 Regex("(?i)kitchen|dining|dinning|living").containsMatchIn(name(o)) &&
                 !Regex("(?i)child lock|purifier|music mode").containsMatchIn(name(o)) }
                 .map { Light(name(it).replace(Regex("(?i)^living room switch$"), "Living room light"), "switch", listOf(it.optString("entity_id")), it.optString("state") == "on", 100, false) }
@@ -421,7 +477,15 @@ object HomeDashboard {
                     c.addView(top)
                     val cur = a.optDouble("current_temperature", Double.NaN)
                     val big = TextView(ctx).apply { textSize = 40f; typeface = Typeface.create("sans-serif-light", Typeface.NORMAL); setTextColor(TEXT); gravity = Gravity.CENTER }
-                    fun showT() { big.text = if (target.isNaN()) "--°" else (if (step < 1) "%.1f°".format(target) else "${target.roundToInt()}°") }
+                    // In Auto (heat_cool) there's no single target, just a low–high range.
+                    var lo = a.optDouble("target_temp_low", Double.NaN)
+                    var hi = a.optDouble("target_temp_high", Double.NaN)
+                    val ranged = target.isNaN() && !lo.isNaN() && !hi.isNaN()
+                    fun fmt(v: Double) = if (step < 1) "%.1f".format(v) else "${v.roundToInt()}"
+                    fun showT() {
+                        big.text = when { ranged -> "${fmt(lo)}–${fmt(hi)}°"; target.isNaN() -> "Off"; else -> "${fmt(target)}°" }
+                        big.textSize = if (ranged) 32f else 40f
+                    }
                     showT()
                     c.addView(big, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ctx.dp(8) })
                     c.addView(TextView(ctx).apply {
@@ -433,11 +497,13 @@ object HomeDashboard {
                         text = label; textSize = 22f; setTextColor(TEXT); gravity = Gravity.CENTER
                         background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(CARD2) }
                         setOnClickListener {
-                            if (target.isNaN()) return@setOnClickListener
-                            target += dlt; showT()
+                            if (target.isNaN() && !ranged) return@setOnClickListener
+                            if (ranged) { lo += dlt; hi += dlt } else target += dlt
+                            showT()
                             it.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
                             main.removeCallbacksAndMessages("thermo")
-                            main.postAtTime({ call("climate", "set_temperature", id, JSONObject().put("temperature", target)) }, "thermo", android.os.SystemClock.uptimeMillis() + 900)
+                            val payload = if (ranged) JSONObject().put("target_temp_low", lo).put("target_temp_high", hi) else JSONObject().put("temperature", target)
+                            main.postAtTime({ call("climate", "set_temperature", id, payload) }, "thermo", android.os.SystemClock.uptimeMillis() + 900)
                         }
                     }
                     ctl.addView(step("−", -step), LinearLayout.LayoutParams(ctx.dp(50), ctx.dp(50)))

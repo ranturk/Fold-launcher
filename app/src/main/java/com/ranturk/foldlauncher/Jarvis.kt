@@ -32,6 +32,9 @@ object HomeAssistant {
         return base to token
     }
 
+    /** The Home Assistant address (no token), for opening the web UI. */
+    fun baseUrl(c: Context): String? = base(c)?.first
+
     /** GET a Home Assistant API path; null on any failure. Blocking. */
     fun get(c: Context, path: String): String? {
         val (b, t) = base(c) ?: return null
