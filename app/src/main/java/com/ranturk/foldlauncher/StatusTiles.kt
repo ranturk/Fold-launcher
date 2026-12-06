@@ -715,10 +715,14 @@ class CleanFace(
             val box = RectF(left, y, left + cw, y + nh)
             notifBox.set(box)
             glass(c, box, d)
+            gooDrawn = false
             if (preview != null && open > 0f) {
                 // The whole panel turns to the same liquid as the card above it.
-                p.clearShadowLayer(); p.color = LIQUID; p.alpha = (0xE6 * open.coerceIn(0f, 1f)).toInt()
-                c.drawRoundRect(box, 30 * d, 30 * d, p); p.alpha = 255
+                p.clearShadowLayer()
+                if (!drawLiquidBody(c, d)) {
+                    p.color = LIQUID; p.alpha = (0xE6 * open.coerceIn(0f, 1f)).toInt()
+                    c.drawRoundRect(box, 30 * d, 30 * d, p); p.alpha = 255
+                }
             }
             val pad = 16 * d
             val pkgs = Badges.activePackages().mapNotNull { pkg -> repo.apps.keys.firstOrNull { it.startsWith("$pkg/") } }
@@ -742,7 +746,7 @@ class CleanFace(
             }
         }
         p.clearShadowLayer()
-        drawPreview(c, d)
+        if (gooDrawn) drawPreviewContent(c, d) else drawPreview(c, d)
     }
 
     // ---------------------------------------------------------------- Notification preview
@@ -757,44 +761,72 @@ class CleanFace(
     private var open = 0f                        // 0 = all inside the panel, 1 = fully welled up
     private var pressedApp: String? = null
     private var downX = 0f; private var downY = 0f
-    private var anim: android.animation.Animator? = null
     private val showPreviewRunnable = Runnable { pressedApp?.let { openPreview(it) } }
 
-    // Spring state (px, px/s)
+    // Spring state (px, px/s). Everything is physics, so the liquid never moves on a fixed timeline.
+    private var openV = 0f; private var openTarget = 0f
+    private val CHAIN = 5                                  // drops forming the neck, panel (0) to card (last)
+    private val chainX = FloatArray(CHAIN); private val chainV = FloatArray(CHAIN)
     private var neckX = 0f; private var neckV = 0f; private var fingerX = 0f
+    private var cardL = 0f; private var cardLV = 0f; private var cardR = 0f; private var cardRV = 0f
+    private var edgesReady = false
     private var cardH = 0f; private var cardHV = 0f
     private var ripple = 0f
     private var lastFrame = 0L
     private val frame = object : Runnable {
         override fun run() {
+            if (preview == null) return
             val now = System.nanoTime()
-            val dt = ((now - lastFrame) / 1e9f).coerceIn(0.001f, 0.032f)
+            val dt = ((now - lastFrame) / 1e9f).coerceIn(0.001f, 0.025f)
             lastFrame = now
-            // Underdamped springs: a little wobble, like a liquid settling.
-            val aX = 170f * (fingerX - neckX) - 17f * neckV
-            neckV += aX * dt; neckX += neckV * dt
+            // Opening wells up with a soft wobble; closing drains back quickly without bouncing.
+            val (ko, zo) = if (openTarget > 0f) 115f to 0.5f else 230f to 1f
+            openV += (ko * (openTarget - open) - 2f * zo * kotlin.math.sqrt(ko) * openV) * dt
+            open += openV * dt
+            if (openTarget == 0f && open < 0.012f && kotlin.math.abs(openV) < 0.4f) {
+                open = 0f; openV = 0f; preview = null; target = null; prevKey = null; edgesReady = false; invalidate(); return
+            }
+            // The neck is a chain of drops: the bottom one chases the finger, each one above chases the one below,
+            // so the stream bends and trails behind a slide and then settles upright.
+            for (i in 0 until CHAIN) {
+                val goal = if (i == 0) fingerX else chainX[i - 1]
+                val k = if (i == 0) 340f else 260f
+                val damp = if (i == 0) 32f else 17f
+                chainV[i] += (k * (goal - chainX[i]) - damp * chainV[i]) * dt
+                chainX[i] += chainV[i] * dt
+            }
+            neckX = chainX[CHAIN - 1]; neckV = chainV[CHAIN - 1]
+            // Card edges on their own springs: the card leans, sloshes and stretches as the neck pulls it.
+            val (tl, tr) = cardTargets()
+            if (!edgesReady) { cardL = tl; cardR = tr; cardLV = 0f; cardRV = 0f; edgesReady = true }
+            cardLV += (150f * (tl - cardL) - 13f * cardLV) * dt; cardL += cardLV * dt
+            cardRV += (150f * (tr - cardR) - 13f * cardRV) * dt; cardR += cardRV * dt
             val tH = preview?.let { notesHeight(it) } ?: cardH
-            val aH = 140f * (tH - cardH) - 16f * cardHV
-            cardHV += aH * dt; cardH += cardHV * dt
-            ripple *= (1f - 6f * dt).coerceAtLeast(0f)
+            cardHV += (140f * (tH - cardH) - 16f * cardHV) * dt; cardH += cardHV * dt
+            ripple *= (1f - 5f * dt).coerceAtLeast(0f)
             invalidate()
-            val moving = kotlin.math.abs(neckV) > 2f || kotlin.math.abs(fingerX - neckX) > 0.5f || kotlin.math.abs(cardHV) > 2f || ripple > 0.01f
-            if (preview != null && (moving || open < 1f)) postOnAnimation(this) else if (preview != null) postOnAnimationDelayed(this, 50)
+            val moving = chainV.any { kotlin.math.abs(it) > 2f } || kotlin.math.abs(fingerX - chainX[0]) > 0.5f ||
+                kotlin.math.abs(cardHV) > 2f || kotlin.math.abs(cardLV) > 2f || kotlin.math.abs(cardRV) > 2f ||
+                ripple > 0.01f || kotlin.math.abs(openTarget - open) > 0.002f || kotlin.math.abs(openV) > 0.02f
+            if (moving) postOnAnimation(this) else postOnAnimationDelayed(this, 50)
         }
     }
 
-    private fun iconRect(k: String) = appHits.firstOrNull { it.second == k }?.first
+    /** Where the card's edges want to be: grown out of the neck, leaning toward where the neck is being pulled. */
+    private fun cardTargets(): Pair<Float, Float> {
+        val d = resources.displayMetrics.density
+        val o = open.coerceAtLeast(0f)
+        val spread = (o * 1.2f - 0.08f).coerceIn(0f, 1f)
+        val top = chainX[CHAIN - 1]
+        val lean = ((top - fingerX) * 0.3f).coerceIn(-18 * d, 18 * d)
+        val stretch = (kotlin.math.abs(chainV[CHAIN - 1]) * 0.012f).coerceAtMost(14 * d)
+        val half0 = 30 * d
+        // The full card never leaves the panel's footprint by more than the slosh, so it can't run off screen.
+        val fullL = notifBox.left + lean - stretch; val fullR = notifBox.right + lean + stretch
+        return (top - half0 + (fullL - (top - half0)) * spread) to (top + half0 + (fullR - (top + half0)) * spread)
+    }
 
-    private fun openAnim(from: Float, to: Float, ms: Long, interp: android.animation.TimeInterpolator, end: (() -> Unit)? = null) =
-        android.animation.ValueAnimator.ofFloat(from, to).apply {
-            duration = ms; interpolator = interp
-            addUpdateListener { open = it.animatedValue as Float; invalidate() }
-            if (end != null) addListener(object : android.animation.AnimatorListenerAdapter() {
-                var cancelled = false
-                override fun onAnimationCancel(a: android.animation.Animator) { cancelled = true }
-                override fun onAnimationEnd(a: android.animation.Animator) { if (!cancelled) end() }
-            })
-        }
+    private fun iconRect(k: String) = appHits.firstOrNull { it.second == k }?.first
 
     /** Height the card needs for this app's notifications. */
     private fun notesHeight(k: String): Float {
@@ -813,11 +845,13 @@ class CleanFace(
         val r = iconRect(k) ?: return
         parent?.requestDisallowInterceptTouchEvent(true)
         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-        if (preview == null) { neckX = r.centerX(); neckV = 0f; cardH = notesHeight(k) * 0.6f; cardHV = 0f }
+        if (preview == null) {
+            chainX.fill(r.centerX()); chainV.fill(0f); neckX = r.centerX(); neckV = 0f
+            cardH = notesHeight(k) * 0.7f; cardHV = 0f; edgesReady = false; open = 0f; openV = 0f
+        }
         fingerX = r.centerX()
         preview = k; target = k; prevKey = null; fadeT = 1f
-        anim?.cancel()
-        anim = openAnim(open, 1f, 520, android.view.animation.OvershootInterpolator(1.5f)).also { it.start() }
+        openTarget = 1f
         lastFrame = System.nanoTime(); removeCallbacks(frame); postOnAnimation(frame)
     }
 
@@ -842,10 +876,114 @@ class CleanFace(
 
     private fun closePreview() {
         if (preview == null) return
-        anim?.cancel()
-        anim = openAnim(open, 0f, 300, android.view.animation.AnticipateInterpolator(1.2f)) {
-            preview = null; target = null; prevKey = null; removeCallbacks(frame); invalidate()
-        }.also { it.start() }
+        openTarget = 0f
+        lastFrame = System.nanoTime(); removeCallbacks(frame); postOnAnimation(frame)
+    }
+
+    // ---------------------------------------------------------------- The liquid itself
+    // Card, neck drops and panel are drawn as plain white shapes into their own layer, blurred, then
+    // re-sharpened with a steep alpha curve. Wherever shapes come close their blur overlaps and they
+    // melt into one smooth body (a "metaball"), so every join is a real fillet, never a corner.
+    private var gooNode: android.graphics.RenderNode? = null
+    private var gooDensity = 0f
+    private var gooDrawn = false
+    private val gooPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val cardBox = RectF()
+    private val PREVIEW_GAP_DP = 30f
+
+    private fun gooLayer(d: Float): android.graphics.RenderNode {
+        gooNode?.let { if (gooDensity == d) return it }
+        val k = 26f
+        val m = android.graphics.ColorMatrix(floatArrayOf(
+            0f, 0f, 0f, 0f, Color.red(LIQUID).toFloat(),
+            0f, 0f, 0f, 0f, Color.green(LIQUID).toFloat(),
+            0f, 0f, 0f, 0f, Color.blue(LIQUID).toFloat(),
+            0f, 0f, 0f, k, 127f - 128f * k))
+        val blur = android.graphics.RenderEffect.createBlurEffect(10 * d, 10 * d, Shader.TileMode.DECAL)
+        val fx = android.graphics.RenderEffect.createColorFilterEffect(android.graphics.ColorMatrixColorFilter(m), blur)
+        return android.graphics.RenderNode("liquid").apply { setRenderEffect(fx) }.also { gooNode = it; gooDensity = d }
+    }
+
+    /** Works out the card's rectangle for this frame into [cardBox]. */
+    private fun layoutCard(d: Float) {
+        val fade = open.coerceIn(0f, 1f)
+        val bottom = notifBox.top - PREVIEW_GAP_DP * d * fade
+        val l = if (edgesReady) cardL else cardTargets().first
+        val r = if (edgesReady) cardR else cardTargets().second
+        cardBox.set(l, bottom - cardH * open.coerceAtLeast(0f), r, bottom)
+    }
+
+    /**
+     * Draws the dimmed backdrop and the liquid body (panel + neck + card) under the panel's icons.
+     * Returns false when the canvas can't run the effect, so the older path drawing is used instead.
+     */
+    private fun drawLiquidBody(c: Canvas, d: Float): Boolean {
+        if (preview == null || open <= 0.001f || notifBox.isEmpty || !c.isHardwareAccelerated) return false
+        val fade = open.coerceIn(0f, 1f)
+        layoutCard(d)
+        val box = cardBox
+        // Dim everything above so the card reads clearly over the calendar.
+        p.shader = null; p.color = Color.BLACK; p.alpha = (110 * fade).toInt()
+        c.drawRect(0f, 0f, width.toFloat(), notifBox.top, p); p.alpha = 255
+
+        val node = gooLayer(d)
+        val pad = 40 * d
+        val top = min(box.top, notifBox.top) - pad
+        val bottom = notifBox.bottom + pad
+        node.setPosition(0, top.toInt(), width, bottom.toInt())
+        val rc = node.beginRecording()
+        rc.translate(0f, -top.toInt().toFloat())
+        val g = gooPaint
+        rc.drawRoundRect(notifBox, 30 * d, 30 * d, g)
+        val rr = min(28 * d, box.height() / 2)
+        if (box.height() > 1f) rc.drawRoundRect(box, rr, rr, g)
+        // The neck: drops from the panel up to the card, thick at both ends and pinched in the middle.
+        // Fast slides and app switches swell them, like a stream bulging.
+        val profile = floatArrayOf(24f, 16f, 12f, 16f, 24f)
+        val yBot = notifBox.top + 4 * d
+        val yTop = box.bottom - 4 * d
+        for (i in 0 until CHAIN) {
+            val t = i / (CHAIN - 1f)
+            val y = yBot + (yTop - yBot) * t
+            val mid = 1f - kotlin.math.abs(t - 0.5f) * 2f
+            val swell = (kotlin.math.abs(chainV[i]) * 0.008f).coerceAtMost(10 * d) + ripple * 9 * d * (0.4f + mid)
+            val r = (profile[i] * d + swell) * (0.55f + 0.45f * fade)
+            rc.drawCircle(chainX[i], y, r, g)
+        }
+        node.endRecording()
+        node.alpha = 0.97f * fade
+        c.drawRenderNode(node)
+        // A soft glint along the card's top, clipped to the card, so it looks wet rather than flat.
+        if (box.height() > 30 * d) {
+            c.save()
+            val clip = android.graphics.Path().apply { addRoundRect(box, rr, rr, android.graphics.Path.Direction.CW) }
+            c.clipPath(clip)
+            p.shader = LinearGradient(0f, box.top, 0f, box.top + 36 * d, 0x24FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+            p.alpha = (255 * fade).toInt()
+            c.drawRect(box.left, box.top, box.right, box.top + 36 * d, p)
+            p.shader = null; p.alpha = 255
+            c.restore()
+        }
+        gooDrawn = true
+        return true
+    }
+
+    /** The card's text, drawn last, riding along with the card as it sloshes. */
+    private fun drawPreviewContent(c: Canvas, d: Float) {
+        val k = preview ?: return
+        val o = open
+        val textA = ((o - 0.6f) / 0.35f).coerceIn(0f, 1f)
+        if (textA <= 0f) return
+        val box = cardBox
+        val cw = notifBox.width()
+        val cx = box.centerX()
+        val rr = min(28 * d, box.height() / 2)
+        c.save()
+        c.clipPath(android.graphics.Path().apply { addRoundRect(box, rr, rr, android.graphics.Path.Direction.CW) })
+        val content = RectF(cx - cw / 2, box.top, cx + cw / 2, box.top + cardH)
+        prevKey?.let { pk -> if (fadeT < 1f) { c.save(); c.translate(0f, -10 * d * fadeT); drawNotes(c, pk, content, 0f, textA * (1 - fadeT), d); c.restore() } }
+        c.save(); c.translate(0f, 10 * d * (1 - fadeT)); drawNotes(c, k, content, 0f, textA * (if (prevKey != null) fadeT else 1f), d); c.restore()
+        c.restore()
     }
 
     /** The app whose icon is nearest the finger along the row. */
