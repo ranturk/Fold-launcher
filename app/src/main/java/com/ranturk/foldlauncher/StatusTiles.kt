@@ -773,20 +773,27 @@ class CleanFace(
     private var cardH = 0f; private var cardHV = 0f
     private var ripple = 0f
     // Glass wobble: the card's top/bottom edges, its sides, and the panel's top edge all ring like struck glass.
-    private val cardTop = JellyEdge(9); private val cardBot = JellyEdge(9); private val panelTop = JellyEdge(9)
+    private val cardTop = JellyEdge(17); private val cardBot = JellyEdge(17); private val panelTop = JellyEdge(17)
     private var sideL = 0f; private var sideLV = 0f; private var sideR = 0f; private var sideRV = 0f
     private var overCard = false; private var overX = 0f; private var overY = 0f
     private var armT = 0f                                  // 0..1 glow while the finger rests on the card
     private val noteHits = ArrayList<Pair<RectF, NotifStore.Note>>()
 
-    /** Strike the glass: a wave runs across both shapes and the sides bounce. */
+    /**
+     * A drop touching water: a dip right where the neck meets each surface, which then travels outward
+     * along the edge as a ripple (the edge springs pass it from point to point) and rings down.
+     */
     private fun kickJelly(strength: Float) {
         val d = resources.displayMetrics.density
-        val v = 260 * d * strength
-        cardTop.kick { i -> v * (0.6f + 0.4f * kotlin.math.sin(i * 1.3f)) }
-        cardBot.kick { i -> -v * 0.5f * kotlin.math.cos(i * 0.9f) }
-        panelTop.kick { i -> v * 0.45f * kotlin.math.sin(i * 1.1f + 0.5f) }
-        sideLV += v * 0.35f; sideRV += v * 0.35f
+        val v = 420 * d * strength
+        val w = (cardR - cardL).coerceAtLeast(1f)
+        val pw = notifBox.width().coerceAtLeast(1f)
+        fun bump(x: Float, c: Float, s: Float) = kotlin.math.exp(-((x - c) / s).let { it * it })
+        val neck = chainX[CHAIN - 1]
+        cardBot.kick { i -> -v * bump(cardL + w * i / (cardBot.n - 1f), neck, 34 * d) }
+        panelTop.kick { i -> -v * 0.8f * bump(notifBox.left + pw * i / (panelTop.n - 1f), chainX[0], 34 * d) }
+        // The far surface of the card answers faintly, a beat behind, through the body.
+        cardTop.kick { i -> v * 0.25f * bump(cardL + w * i / (cardTop.n - 1f), neck, 60 * d) }
     }
 
     /** Opens the notification under the finger (or the newest one) the way the shade would. */
@@ -840,8 +847,8 @@ class CleanFace(
                 val neckTop = chainX[CHAIN - 1]
                 val neckSpeed = kotlin.math.abs(chainV[CHAIN - 1])
                 fun bump(pos: Float, center: Float, width: Float) = kotlin.math.exp(-((pos - center) / width).let { it * it })
-                val kE = 420f; val tE = 900f; val dE = 6f
-                val sub = 4; val sdt = dt / sub
+                val kE = 260f; val tE = 2400f; val dE = 5f
+                val sub = 6; val sdt = dt / sub
                 repeat(sub) {
                     // The neck tugs the card's underside down into a dimple and pulls the panel's top up toward it.
                     cardBot.step(sdt, kE, tE, dE) { i ->
@@ -904,7 +911,7 @@ class CleanFace(
         parent?.requestDisallowInterceptTouchEvent(true)
         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
         if (preview == null) {
-            cardTop.reset(); cardBot.reset(); panelTop.reset(); sideL = 0f; sideLV = 0f; sideR = 0f; sideRV = 0f; armT = 0f; overCard = false
+            cardTop.reset(); cardBot.reset(); panelTop.reset(); contactKicked = false; sideL = 0f; sideLV = 0f; sideR = 0f; sideRV = 0f; armT = 0f; overCard = false
             chainX.fill(r.centerX()); chainV.fill(0f); neckX = r.centerX(); neckV = 0f
             cardH = notesHeight(k) * 0.7f; cardHV = 0f; edgesReady = false; open = 0f; openV = 0f
         }
@@ -944,24 +951,50 @@ class CleanFace(
     // Card, neck drops and panel are drawn as plain white shapes into their own layer, blurred, then
     // re-sharpened with a steep alpha curve. Wherever shapes come close their blur overlaps and they
     // melt into one smooth body (a "metaball"), so every join is a real fillet, never a corner.
-    private var gooNode: android.graphics.RenderNode? = null
+    // Lit like a water drop: an opaque, lighter body with a soft shadow beneath, a bright rim
+    // just inside the edge (brightest on top, where the light hits), and a couple of specular glints.
+    private val shapesNode = android.graphics.RenderNode("liquid-shapes")
+    private var bodyNode: android.graphics.RenderNode? = null      // solid white body (the mask)
+    private var innerNode: android.graphics.RenderNode? = null     // the body shrunk a few px (cut out to leave a rim)
+    private var shadowNode: android.graphics.RenderNode? = null    // soft black shadow of the body
     private var gooDensity = 0f
     private var gooDrawn = false
     private val gooPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val cardBox = RectF()
     private val PREVIEW_GAP_DP = 30f
+    private val DROP_TOP = 0xFF566074.toInt()      // lighter slate-blue, like water catching sky
+    private val DROP_BOTTOM = 0xFF363D4C.toInt()
+    private var contactKicked = false
 
-    private fun gooLayer(d: Float): android.graphics.RenderNode {
-        gooNode?.let { if (gooDensity == d) return it }
+    private fun threshold(cut: Float, white: Boolean = true): android.graphics.ColorMatrixColorFilter {
         val k = 26f
-        val m = android.graphics.ColorMatrix(floatArrayOf(
-            0f, 0f, 0f, 0f, Color.red(LIQUID).toFloat(),
-            0f, 0f, 0f, 0f, Color.green(LIQUID).toFloat(),
-            0f, 0f, 0f, 0f, Color.blue(LIQUID).toFloat(),
-            0f, 0f, 0f, k, 127f - 128f * k))
+        val v = if (white) 255f else 0f
+        return android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix(floatArrayOf(
+            0f, 0f, 0f, 0f, v, 0f, 0f, 0f, 0f, v, 0f, 0f, 0f, 0f, v,
+            0f, 0f, 0f, k, 255f * 0.5f - 255f * cut * k)))
+    }
+
+    private fun ensureGoo(d: Float) {
+        if (bodyNode != null && gooDensity == d) return
         val blur = android.graphics.RenderEffect.createBlurEffect(10 * d, 10 * d, Shader.TileMode.DECAL)
-        val fx = android.graphics.RenderEffect.createColorFilterEffect(android.graphics.ColorMatrixColorFilter(m), blur)
-        return android.graphics.RenderNode("liquid").apply { setRenderEffect(fx) }.also { gooNode = it; gooDensity = d }
+        bodyNode = android.graphics.RenderNode("liquid-body").apply {
+            setRenderEffect(android.graphics.RenderEffect.createColorFilterEffect(threshold(0.5f), blur))
+        }
+        innerNode = android.graphics.RenderNode("liquid-inner").apply {
+            setRenderEffect(android.graphics.RenderEffect.createColorFilterEffect(threshold(0.66f),
+                android.graphics.RenderEffect.createBlurEffect(10 * d, 10 * d, Shader.TileMode.DECAL)))
+        }
+        // Shadow = the body, blurred again and turned into translucent black.
+        val black = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix(floatArrayOf(
+            0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0.42f, 0f)))
+        val bodyFx = android.graphics.RenderEffect.createColorFilterEffect(threshold(0.5f),
+            android.graphics.RenderEffect.createBlurEffect(10 * d, 10 * d, Shader.TileMode.DECAL))
+        shadowNode = android.graphics.RenderNode("liquid-shadow").apply {
+            setRenderEffect(android.graphics.RenderEffect.createColorFilterEffect(black,
+                android.graphics.RenderEffect.createBlurEffect(16 * d, 16 * d, bodyFx, Shader.TileMode.DECAL)))
+        }
+        gooDensity = d
     }
 
     /** Works out the card's rectangle for this frame into [cardBox]. */
@@ -982,17 +1015,21 @@ class CleanFace(
         val fade = open.coerceIn(0f, 1f)
         layoutCard(d)
         val box = cardBox
+        // The drop lands: once the card has welled up, a ripple runs out from where the neck meets it.
+        if (open > 0.85f && !contactKicked) { contactKicked = true; kickJelly(0.9f) }
         // Dim everything above so the card reads clearly over the calendar.
-        p.shader = null; p.color = Color.BLACK; p.alpha = (110 * fade).toInt()
+        p.shader = null; p.color = Color.BLACK; p.alpha = (120 * fade).toInt()
         c.drawRect(0f, 0f, width.toFloat(), notifBox.top, p); p.alpha = 255
 
-        val node = gooLayer(d)
-        val pad = 40 * d
-        val top = min(box.top, notifBox.top) - pad
-        val bottom = notifBox.bottom + pad
-        node.setPosition(0, top.toInt(), width, bottom.toInt())
-        val rc = node.beginRecording()
-        rc.translate(0f, -top.toInt().toFloat())
+        ensureGoo(d)
+        val pad = 44 * d
+        val top = (min(box.top, notifBox.top) - pad).toInt()
+        val bottom = (notifBox.bottom + pad).toInt()
+        val hgt = bottom - top
+        // 1) The raw shapes, in a node of their own (local coordinates).
+        shapesNode.setPosition(0, 0, width, hgt)
+        val rc = shapesNode.beginRecording()
+        rc.translate(0f, -top.toFloat())
         val g = gooPaint
         rc.drawPath(jellyRect(notifBox, 30 * d, panelTop, null, 0f, 0f), g)
         val rr = min(28 * d, box.height() / 2)
@@ -1011,26 +1048,63 @@ class CleanFace(
             val r = (profile[i] * d + swell) * (0.55f + 0.45f * fade)
             rc.drawCircle(chainX[i], y, r, g)
         }
-        node.endRecording()
-        node.alpha = 0.97f * fade
-        c.drawRenderNode(node)
-        // A soft glint along the card's top, clipped to the card, so it looks wet rather than flat.
+        shapesNode.endRecording()
+        // 2) Wrap the shapes in each effect.
+        for (n in listOf(bodyNode!!, innerNode!!, shadowNode!!)) {
+            n.setPosition(0, top, width, bottom)
+            n.beginRecording().drawRenderNode(shapesNode); n.endRecording()
+        }
+        val bounds = RectF(0f, top.toFloat(), width.toFloat(), bottom.toFloat())
+        val alpha = (255 * fade).toInt()
+        // Shadow, dropped a little below.
+        c.save(); c.translate(0f, 8 * d); shadowNode!!.alpha = fade; c.drawRenderNode(shadowNode!!); c.restore()
+        // Body: the white mask filled with a top-lit gradient. Fully opaque once open.
+        val layer = c.saveLayerAlpha(bounds, alpha)
+        c.drawRenderNode(bodyNode!!)
+        val bodyTop = min(box.top, notifBox.top)
+        layerPaint.reset(); layerPaint.isAntiAlias = true
+        layerPaint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN)
+        layerPaint.shader = LinearGradient(0f, bodyTop, 0f, notifBox.bottom, DROP_TOP, DROP_BOTTOM, Shader.TileMode.CLAMP)
+        c.drawRect(bounds, layerPaint)
+        // Rim: body minus the shrunk body leaves a thin edge ring, lit bright on top and faint below.
+        val rim = c.saveLayer(bounds, null)
+        c.drawRenderNode(bodyNode!!)
+        layerPaint.shader = null
+        layerPaint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_OUT)
+        // DST_OUT through a layer: draw the inner shape into its own layer with the cut-out mode.
+        val cut = c.saveLayer(bounds, layerPaint)
+        c.drawRenderNode(innerNode!!)
+        c.restoreToCount(cut)
+        layerPaint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN)
+        layerPaint.shader = LinearGradient(0f, bodyTop, 0f, notifBox.bottom,
+            intArrayOf(0xCCFFFFFF.toInt(), 0x40FFFFFF, 0x1AFFFFFF, 0x59FFFFFF), floatArrayOf(0f, 0.3f, 0.75f, 1f), Shader.TileMode.CLAMP)
+        c.drawRect(bounds, layerPaint)
+        c.restoreToCount(rim)
+        // Specular glints: a soft sheen across the card's upper part and a bright pinpoint near its top-left,
+        // plus a glint riding the neck, like the highlights on a falling drop.
+        layerPaint.reset(); layerPaint.isAntiAlias = true
+        layerPaint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_ATOP)
         if (box.height() > 30 * d) {
+            layerPaint.shader = LinearGradient(0f, box.top, 0f, box.top + box.height() * 0.45f, 0x2EFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+            c.drawRect(box.left, box.top, box.right, box.top + box.height() * 0.45f, layerPaint)
+            val gx = box.left + 30 * d + sideL; val gy = box.top + 14 * d - (cardTop.off.firstOrNull() ?: 0f)
+            layerPaint.shader = android.graphics.RadialGradient(gx, gy, 26 * d, 0x99FFFFFF.toInt(), 0x00FFFFFF, Shader.TileMode.CLAMP)
+            c.save(); c.scale(2.2f, 0.55f, gx, gy); c.drawCircle(gx, gy, 26 * d, layerPaint); c.restore()
+        }
+        val nx = chainX[CHAIN / 2] - 6 * d; val ny = (yBot + yTop) / 2
+        layerPaint.shader = android.graphics.RadialGradient(nx, ny, 10 * d, 0x8CFFFFFF.toInt(), 0x00FFFFFF, Shader.TileMode.CLAMP)
+        c.drawCircle(nx, ny, 10 * d, layerPaint)
+        layerPaint.shader = null; layerPaint.xfermode = null
+        c.restoreToCount(layer)
+        // While armed, the card lights up softly under the finger: "let go to open".
+        if (armT > 0.01f && box.height() > 30 * d) {
             c.save()
-            val clip = android.graphics.Path().apply { addRoundRect(box, rr, rr, android.graphics.Path.Direction.CW) }
-            c.clipPath(clip)
-            p.shader = LinearGradient(0f, box.top, 0f, box.top + 36 * d, 0x24FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
-            p.alpha = (255 * fade).toInt()
-            c.drawRect(box.left, box.top, box.right, box.top + 36 * d, p)
+            c.clipPath(android.graphics.Path().apply { addRoundRect(box, rr, rr, android.graphics.Path.Direction.CW) })
+            p.shader = android.graphics.RadialGradient(overX.coerceIn(box.left, box.right), overY.coerceIn(box.top, box.bottom), box.width() * 0.6f,
+                0x33FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+            p.alpha = (255 * armT * fade).toInt()
+            c.drawRect(box, p)
             p.shader = null; p.alpha = 255
-            // While armed, the card lights up softly under the finger: "let go to open".
-            if (armT > 0.01f) {
-                p.shader = android.graphics.RadialGradient(overX.coerceIn(box.left, box.right), overY.coerceIn(box.top, box.bottom), box.width() * 0.6f,
-                    0x2EFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
-                p.alpha = (255 * armT * fade).toInt()
-                c.drawRect(box, p)
-                p.shader = null; p.alpha = 255
-            }
             c.restore()
         }
         gooDrawn = true
