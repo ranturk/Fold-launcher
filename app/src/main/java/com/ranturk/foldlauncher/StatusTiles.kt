@@ -765,7 +765,7 @@ class CleanFace(
 
     // Spring state (px, px/s). Everything is physics, so the liquid never moves on a fixed timeline.
     private var openV = 0f; private var openTarget = 0f
-    private val CHAIN = 5                                  // drops forming the neck, panel (0) to card (last)
+    private val CHAIN = 7                                  // drops forming the neck, panel (0) to card (last)
     private val chainX = FloatArray(CHAIN); private val chainV = FloatArray(CHAIN)
     private var neckX = 0f; private var neckV = 0f; private var fingerX = 0f
     private var cardL = 0f; private var cardLV = 0f; private var cardR = 0f; private var cardRV = 0f
@@ -785,7 +785,7 @@ class CleanFace(
      */
     private fun kickJelly(strength: Float) {
         val d = resources.displayMetrics.density
-        val v = 420 * d * strength
+        val v = 850 * d * strength
         val w = (cardR - cardL).coerceAtLeast(1f)
         val pw = notifBox.width().coerceAtLeast(1f)
         fun bump(x: Float, c: Float, s: Float) = kotlin.math.exp(-((x - c) / s).let { it * it })
@@ -806,6 +806,7 @@ class CleanFace(
         if (pi == null || !sendPending(context, pi)) repo.launch(k, this)
     }
     private var lastFrame = 0L
+    private var liqT = 0f
     private val frame = object : Runnable {
         override fun run() {
             if (preview == null) return
@@ -823,8 +824,8 @@ class CleanFace(
             // so the stream bends and trails behind a slide and then settles upright.
             for (i in 0 until CHAIN) {
                 val goal = if (i == 0) fingerX else chainX[i - 1]
-                val k = if (i == 0) 340f else 260f
-                val damp = if (i == 0) 32f else 17f
+                val k = if (i == 0) 340f else 170f
+                val damp = if (i == 0) 32f else 11f
                 chainV[i] += (k * (goal - chainX[i]) - damp * chainV[i]) * dt
                 chainX[i] += chainV[i] * dt
             }
@@ -848,22 +849,26 @@ class CleanFace(
                 val neckSpeed = kotlin.math.abs(chainV[CHAIN - 1])
                 fun bump(pos: Float, center: Float, width: Float) = kotlin.math.exp(-((pos - center) / width).let { it * it })
                 val kE = 260f; val tE = 2400f; val dE = 5f
+                liqT += dt
+                // A slow travelling swell so the glass is never quite still, like water's surface.
+                fun idle(i: Int, n: Int, phase: Float) =
+                    kE * 5 * d * fade * kotlin.math.sin((i / (n - 1f)) * 7.5f - liqT * 3.4f + phase)
                 val sub = 6; val sdt = dt / sub
                 repeat(sub) {
                     // The neck tugs the card's underside down into a dimple and pulls the panel's top up toward it.
                     cardBot.step(sdt, kE, tE, dE) { i ->
                         val x = cardL + w * i / (cardBot.n - 1f)
-                        kE * (6 * d + (neckSpeed * 0.006f).coerceAtMost(8 * d)) * fade * bump(x, neckTop, 46 * d)
+                        kE * (14 * d + (neckSpeed * 0.008f).coerceAtMost(10 * d)) * fade * bump(x, neckTop, 40 * d) + idle(i, cardBot.n, 0f)
                     }
                     panelTop.step(sdt, kE, tE, dE) { i ->
                         val x = notifBox.left + pw * i / (panelTop.n - 1f)
-                        kE * (5 * d + (kotlin.math.abs(chainV[0]) * 0.005f).coerceAtMost(7 * d)) * fade * bump(x, chainX[0], 44 * d)
+                        kE * (12 * d + (kotlin.math.abs(chainV[0]) * 0.007f).coerceAtMost(9 * d)) * fade * bump(x, chainX[0], 40 * d) + idle(i, panelTop.n, 2.1f) * 0.8f
                     }
                     // Resting a finger on the card swells it gently toward the finger.
-                    cardTop.step(sdt, kE, tE, dE) { i -> kE * 3 * d * armT * bump(cardL + w * i / (cardTop.n - 1f), fingerX, 120 * d) }
+                    cardTop.step(sdt, kE, tE, dE) { i -> kE * 3 * d * armT * bump(cardL + w * i / (cardTop.n - 1f), fingerX, 120 * d) + idle(i, cardTop.n, 1.0f) }
                 }
-                val tl = (-cardLV * 0.02f).coerceIn(-10 * d, 10 * d) + 3 * d * armT
-                val tr = (cardRV * 0.02f).coerceIn(-10 * d, 10 * d) + 3 * d * armT
+                val tl = (-cardLV * 0.03f).coerceIn(-14 * d, 14 * d) + 3 * d * armT + 3 * d * fade * kotlin.math.sin(liqT * 2.3f)
+                val tr = (cardRV * 0.03f).coerceIn(-14 * d, 14 * d) + 3 * d * armT + 3 * d * fade * kotlin.math.sin(liqT * 2.0f + 1.7f)
                 sideLV += (300f * (tl - sideL) - 9f * sideLV) * dt; sideL += sideLV * dt
                 sideRV += (300f * (tr - sideR) - 9f * sideRV) * dt; sideR += sideRV * dt
             }
@@ -912,10 +917,11 @@ class CleanFace(
         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
         if (preview == null) {
             cardTop.reset(); cardBot.reset(); panelTop.reset(); contactKicked = false; sideL = 0f; sideLV = 0f; sideR = 0f; sideRV = 0f; armT = 0f; overCard = false
-            chainX.fill(r.centerX()); chainV.fill(0f); neckX = r.centerX(); neckV = 0f
+            val sx = r.centerX().coerceIn(notifBox.left + 44 * resources.displayMetrics.density, notifBox.right - 44 * resources.displayMetrics.density)
+            chainX.fill(sx); chainV.fill(0f); neckX = sx; neckV = 0f
             cardH = notesHeight(k) * 0.7f; cardHV = 0f; edgesReady = false; open = 0f; openV = 0f
         }
-        fingerX = r.centerX()
+        fingerX = r.centerX().coerceIn(notifBox.left + 44 * resources.displayMetrics.density, notifBox.right - 44 * resources.displayMetrics.density)
         preview = k; target = k; prevKey = null; fadeT = 1f
         openTarget = 1f
         lastFrame = System.nanoTime(); removeCallbacks(frame); postOnAnimation(frame)
@@ -926,7 +932,7 @@ class CleanFace(
         if (preview == null) return
         val first = appHits.firstOrNull()?.first ?: return
         val last = appHits.last().first
-        fingerX = x.coerceIn(first.left, last.right)
+        fingerX = x.coerceIn(first.left, last.right).coerceIn(notifBox.left + 44 * resources.displayMetrics.density, notifBox.right - 44 * resources.displayMetrics.density)
         val k = nearestApp(x) ?: return
         if (k == target) return
         target = k
@@ -962,10 +968,35 @@ class CleanFace(
     private val gooPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
     private val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val cardBox = RectF()
-    private val PREVIEW_GAP_DP = 30f
+    private val PREVIEW_GAP_DP = 54f
     private val DROP_TOP = 0xFF566074.toInt()      // lighter slate-blue, like water catching sky
     private val DROP_BOTTOM = 0xFF363D4C.toInt()
     private var contactKicked = false
+    /** The view that paints the wallpaper; blurred behind the liquid for a frosted look. */
+    var backdrop: View? = null
+    private var frostNode: android.graphics.RenderNode? = null
+    private val locB = IntArray(2); private val locM = IntArray(2)
+
+    /** Fills the current layer (masked by the body, via SRC_IN in [layerPaint]) with the blurred backdrop. */
+    private fun drawFrost(c: Canvas, bounds: RectF, top: Int, bottom: Int, d: Float): Boolean {
+        val bd = backdrop ?: return false
+        if (bd.width == 0 || !bd.isAttachedToWindow) return false
+        val fn = frostNode ?: android.graphics.RenderNode("liquid-frost").apply {
+            val sat = android.graphics.ColorMatrix().apply { setSaturation(1.4f) }
+            setRenderEffect(android.graphics.RenderEffect.createColorFilterEffect(android.graphics.ColorMatrixColorFilter(sat),
+                android.graphics.RenderEffect.createBlurEffect(34 * d, 34 * d, Shader.TileMode.CLAMP)))
+        }.also { frostNode = it }
+        bd.getLocationInWindow(locB); getLocationInWindow(locM)
+        fn.setPosition(0, top, width, bottom)
+        val r = fn.beginRecording()
+        r.translate((locB[0] - locM[0]).toFloat(), (locB[1] - locM[1] - top).toFloat())
+        bd.draw(r)
+        fn.endRecording()
+        val l = c.saveLayer(bounds, layerPaint)
+        c.drawRenderNode(fn)
+        c.restoreToCount(l)
+        return true
+    }
 
     private fun threshold(cut: Float, white: Boolean = true): android.graphics.ColorMatrixColorFilter {
         val k = 26f
@@ -977,19 +1008,19 @@ class CleanFace(
 
     private fun ensureGoo(d: Float) {
         if (bodyNode != null && gooDensity == d) return
-        val blur = android.graphics.RenderEffect.createBlurEffect(10 * d, 10 * d, Shader.TileMode.DECAL)
+        val blur = android.graphics.RenderEffect.createBlurEffect(13 * d, 13 * d, Shader.TileMode.DECAL)
         bodyNode = android.graphics.RenderNode("liquid-body").apply {
             setRenderEffect(android.graphics.RenderEffect.createColorFilterEffect(threshold(0.5f), blur))
         }
         innerNode = android.graphics.RenderNode("liquid-inner").apply {
             setRenderEffect(android.graphics.RenderEffect.createColorFilterEffect(threshold(0.66f),
-                android.graphics.RenderEffect.createBlurEffect(10 * d, 10 * d, Shader.TileMode.DECAL)))
+                android.graphics.RenderEffect.createBlurEffect(13 * d, 13 * d, Shader.TileMode.DECAL)))
         }
         // Shadow = the body, blurred again and turned into translucent black.
         val black = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix(floatArrayOf(
-            0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0.42f, 0f)))
+            0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0.3f, 0f)))
         val bodyFx = android.graphics.RenderEffect.createColorFilterEffect(threshold(0.5f),
-            android.graphics.RenderEffect.createBlurEffect(10 * d, 10 * d, Shader.TileMode.DECAL))
+            android.graphics.RenderEffect.createBlurEffect(13 * d, 13 * d, Shader.TileMode.DECAL))
         shadowNode = android.graphics.RenderNode("liquid-shadow").apply {
             setRenderEffect(android.graphics.RenderEffect.createColorFilterEffect(black,
                 android.graphics.RenderEffect.createBlurEffect(16 * d, 16 * d, bodyFx, Shader.TileMode.DECAL)))
@@ -1037,7 +1068,7 @@ class CleanFace(
         else if (box.height() > 1f) rc.drawRoundRect(box, rr, rr, g)
         // The neck: drops from the panel up to the card, thick at both ends and pinched in the middle.
         // Fast slides and app switches swell them, like a stream bulging.
-        val profile = floatArrayOf(24f, 16f, 12f, 16f, 24f)
+        val profile = floatArrayOf(28f, 19f, 13f, 10f, 13f, 19f, 28f)
         val yBot = notifBox.top + 4 * d
         val yTop = box.bottom - 4 * d
         for (i in 0 until CHAIN) {
@@ -1046,7 +1077,7 @@ class CleanFace(
             val mid = 1f - kotlin.math.abs(t - 0.5f) * 2f
             val swell = (kotlin.math.abs(chainV[i]) * 0.008f).coerceAtMost(10 * d) + ripple * 9 * d * (0.4f + mid)
             val r = (profile[i] * d + swell) * (0.55f + 0.45f * fade)
-            rc.drawCircle(chainX[i], y, r, g)
+            rc.drawCircle(chainX[i].coerceIn(notifBox.left + 40 * d, notifBox.right - 40 * d), y, r, g)
         }
         shapesNode.endRecording()
         // 2) Wrap the shapes in each effect.
@@ -1064,8 +1095,18 @@ class CleanFace(
         val bodyTop = min(box.top, notifBox.top)
         layerPaint.reset(); layerPaint.isAntiAlias = true
         layerPaint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN)
-        layerPaint.shader = LinearGradient(0f, bodyTop, 0f, notifBox.bottom, DROP_TOP, DROP_BOTTOM, Shader.TileMode.CLAMP)
-        c.drawRect(bounds, layerPaint)
+        if (drawFrost(c, bounds, top, bottom, d)) {
+            // Frosted glass: the wallpaper behind, heavily blurred, with a faint smoky tint for legible
+            // text and a milky sheen that's brighter toward the top.
+            layerPaint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_ATOP)
+            layerPaint.shader = null; layerPaint.color = 0x2E0C0F18
+            c.drawRect(bounds, layerPaint)
+            layerPaint.shader = LinearGradient(0f, bodyTop, 0f, notifBox.bottom, 0x3DFFFFFF, 0x12FFFFFF, Shader.TileMode.CLAMP)
+            c.drawRect(bounds, layerPaint)
+        } else {
+            layerPaint.shader = LinearGradient(0f, bodyTop, 0f, notifBox.bottom, DROP_TOP, DROP_BOTTOM, Shader.TileMode.CLAMP)
+            c.drawRect(bounds, layerPaint)
+        }
         // Rim: body minus the shrunk body leaves a thin edge ring, lit bright on top and faint below.
         val rim = c.saveLayer(bounds, null)
         c.drawRenderNode(bodyNode!!)

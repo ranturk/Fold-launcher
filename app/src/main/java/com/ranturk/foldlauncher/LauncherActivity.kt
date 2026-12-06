@@ -3092,6 +3092,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 onClock = { appMatching("clock")?.let { k -> repo.launch(k, root) } },
                 onCalendar = { appMatching("calendar")?.let { k -> repo.launch(k, root) } },
                 onDouble = { setCleaned(false) })
+            f.backdrop = bg
             root.addView(f, FrameLayout.LayoutParams(MATCH, MATCH).apply { topMargin = topInset + (root.height * 0.06f).toInt() })
             f.alpha = 0f; f.translationY = dp(40).toFloat(); f.scaleX = 0.96f; f.scaleY = 0.96f
             f.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setStartDelay(260).setDuration(600)
