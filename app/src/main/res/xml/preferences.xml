@@ -26,6 +26,7 @@
         <SwitchPreferenceCompat
             app:defaultValue="true"
             app:key="double_tap_lock"
+            app:summary="On the widget column to the left. On the main home screen, double-tap switches to the clean screen and back."
             app:title="Double-tap empty space to lock" />
         <SwitchPreferenceCompat
             app:defaultValue="false"
@@ -37,10 +38,36 @@
             app:key="clock_night_fade"
             app:summary="10 PM to 7 AM the bedside clock fades to black after 2 minutes and comes back when the phone is moved or tapped"
             app:title="Bedside clock: sleep at night" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:key="clock_split"
+            app:summary="Clock on the left, a stack of widgets on the right that you swipe through. Off = full-screen clock."
+            app:title="Bedside clock: widget stack" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:key="volume_pill"
+            app:summary="A glassy pill slides in beside the volume buttons. Needs the accessibility setting below turned on (off and on again once after updating)."
+            app:title="Volume animation" />
         <Preference
             app:key="lock_service"
             app:summary="Turn on Fold Launcher in Accessibility so double-tap can lock the screen"
             app:title="Allow double-tap to lock" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Clean screen">
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:key="clean_default"
+            app:summary="Unlocking the phone or coming home from an app lands on the clean screen"
+            app:title="Start on the clean screen" />
+        <Preference
+            app:key="glass_sheet"
+            app:summary="Glass darkness and preview frost, adjusted live on the clean screen"
+            app:title="Glass" />
+        <Preference
+            app:key="phone_care"
+            app:summary="Screen time per app, apps you don't use, and battery"
+            app:title="Phone care" />
     </PreferenceCategory>
 
     <PreferenceCategory app:title="Jarvis">

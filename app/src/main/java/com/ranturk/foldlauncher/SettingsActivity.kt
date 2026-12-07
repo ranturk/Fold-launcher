@@ -127,6 +127,12 @@ class SettingsFragment : PreferenceFragmentCompat() {
             Toast.makeText(requireContext(), "Getting today's Bing image…", Toast.LENGTH_SHORT).show()
         }
         click("check_update") { UpdateChecker.check(requireActivity(), true) }
+        click("glass_sheet") {
+            startActivity(Intent(requireContext(), LauncherActivity::class.java).putExtra("glass_sheet", true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            requireActivity().finish()
+        }
+        click("phone_care") { startActivity(Intent(requireContext(), PhoneCareActivity::class.java)) }
         click("badge_access") {
             val cn = ComponentName(requireContext(), BadgeService::class.java)
             try {

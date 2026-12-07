@@ -6,7 +6,9 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -244,6 +246,80 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         }
         loadBackground()
         pager.setCurrentItem(1, false)
+        // Start on the clean screen: when the screen goes off (so unlocking lands there) and on launch.
+        registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        if (startClean()) root.postDelayed({ if (!cleaned && startClean()) setCleaned(true) }, 450)
+        if (intent?.getBooleanExtra("glass_sheet", false) == true) root.postDelayed({ openGlassSheet() }, 700)
+    }
+
+    private fun startClean() = Prefs.bool(this, "clean_default", true)
+    private var resumedNow = false
+    private val screenReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) {
+            if (i?.action == Intent.ACTION_SCREEN_OFF && startClean() && !cleaned) {
+                closeGlassSheet(); setCleaned(true)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- glass settings, adjusted live
+    private var glassSheet: View? = null
+
+    private fun closeGlassSheet() {
+        val v = glassSheet ?: return
+        glassSheet = null
+        cleanFace?.peekPreview(false)
+        v.animate().alpha(0f).translationY(dp(40).toFloat()).setDuration(200).withEndAction { root.removeView(v) }.start()
+    }
+
+    /** Two sliders over the clean screen: card darkness and preview frost, changing live as you slide. */
+    private fun openGlassSheet() {
+        if (glassSheet != null) return
+        if (!cleaned) setCleaned(true)
+        val sp = Prefs.sp(this)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Ui.panel(this@LauncherActivity, 26)
+            setPadding(dp(22), dp(18), dp(22), dp(14))
+            isClickable = true
+        }
+        card.addView(TextView(this).apply { text = "Glass"; textSize = 19f; setTextColor(Color.WHITE); typeface = android.graphics.Typeface.DEFAULT_BOLD })
+        fun slider(label: String, hint: String, key: String, onMove: () -> Unit) {
+            card.addView(TextView(this).apply { text = label; textSize = 14f; setTextColor(0xE6FFFFFF.toInt()); setPadding(0, dp(14), 0, 0) })
+            card.addView(TextView(this).apply { text = hint; textSize = 12f; setTextColor(0x8CFFFFFF.toInt()) })
+            card.addView(android.widget.SeekBar(this).apply {
+                max = 100; progress = sp.getInt(key, 50)
+                progressTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+                thumbTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+                setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
+                        if (!fromUser) return
+                        sp.edit().putInt(key, p).apply(); onMove()
+                    }
+                    override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
+                    override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {}
+                })
+            }, LinearLayout.LayoutParams(MATCH, dp(40)))
+        }
+        slider("Glass darkness", "The clock, calendar and notification cards", "clean_glass") { cleanFace?.peekPreview(false); cleanFace?.invalidate() }
+        slider("Preview frost", "Clear to milky, on the notification preview", "preview_frost") { cleanFace?.peekPreview(true) }
+        card.addView(LinearLayout(this).apply {
+            gravity = Gravity.END
+            addView(TextView(this@LauncherActivity).apply {
+                text = "Reset"; textSize = 14f; setTextColor(0xB3FFFFFF.toInt()); setPadding(dp(14), dp(10), dp(14), dp(10))
+                setOnClickListener { sp.edit().putInt("clean_glass", 50).putInt("preview_frost", 50).apply(); closeGlassSheet(); root.postDelayed({ openGlassSheet() }, 230) }
+            })
+            addView(TextView(this@LauncherActivity).apply {
+                text = "Done"; textSize = 14f; setTextColor(Color.WHITE); typeface = android.graphics.Typeface.DEFAULT_BOLD; setPadding(dp(14), dp(10), dp(4), dp(10))
+                setOnClickListener { closeGlassSheet() }
+            })
+        })
+        val wrap = FrameLayout(this).apply { setOnClickListener { closeGlassSheet() } }
+        wrap.addView(card, FrameLayout.LayoutParams(kotlin.math.min(root.width - dp(32), dp(520)), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(28) })
+        root.addView(wrap, FrameLayout.LayoutParams(MATCH, MATCH))
+        wrap.alpha = 0f; wrap.translationY = dp(40).toFloat()
+        wrap.animate().alpha(1f).translationY(0f).setDuration(260).start()
+        glassSheet = wrap
     }
 
     override fun onStart() {
@@ -261,6 +337,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     override fun onResume() {
         super.onResume()
+        resumedNow = true
         maybeRefreshWallpaper()
         if (needsRecreate) {
             needsRecreate = false
@@ -276,6 +353,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     override fun onPause() {
         super.onPause()
+        resumedNow = false
         NotifyMotion.visible = false
         (orb as? JarvisOrbView)?.onPause()
         cancelTransient()
@@ -293,6 +371,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     override fun onDestroy() {
         repo.removeListener(appsListener)
         Prefs.sp(this).unregisterOnSharedPreferenceChangeListener(this)
+        try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         handler.removeCallbacksAndMessages(null)
         scope.cancel()
         popup?.dismiss()
@@ -308,7 +387,15 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         cancelTransient()
+        if (intent.getBooleanExtra("glass_sheet", false)) {
+            if (panel.isOpen()) panel.close()
+            if (pager.currentItem != 1) pager.setCurrentItem(1, false)
+            root.postDelayed({ openGlassSheet() }, 350)
+            return
+        }
         if (panel.isOpen()) panel.close() else if (pager.currentItem != 1) pager.setCurrentItem(1, true)
+        // Coming home from an app lands on the clean screen; pressing Home while already here doesn't.
+        if (!resumedNow && startClean() && !cleaned) root.post { setCleaned(true) }
     }
 
     @Deprecated("Deprecated in Java")
@@ -318,6 +405,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun handleBack() {
         when {
+            glassSheet != null -> closeGlassSheet()
             popup?.isShowing == true -> popup?.dismiss()
             mediaSheet != null -> closeMediaSheet()
             sideTray != null -> closeSideTray()
@@ -756,7 +844,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val cl = CellLayout(this, colCount, hr)
         cl.listener = object : CellLayout.Listener {
             override fun onEmptyLongPress(cx: Int, cy: Int) = homeMenu(index, cx, cy)
-            override fun onDoubleTap() { if (cleaned) setCleaned(false) else lockScreen() }
+            override fun onDoubleTap() = setCleaned(!cleaned)
             override fun onChildLongPress(child: View) = itemLongPress(child, index)
         }
         val page = home.pages.getOrNull(index) ?: return cl
@@ -2669,6 +2757,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         opts.add(0, opt("Edit layout") { showResize(null) })
         opts += opt("Hidden apps") { hiddenAppsDialog() }
         opts += opt("Wallpaper…") { wallpaperMenu() }
+        opts += opt("Phone care") { startActivity(Intent(this, PhoneCareActivity::class.java)) }
         opts += opt("Launcher settings") { startActivity(Intent(this, SettingsActivity::class.java)) }
         showPopup(touchRect(), null, compactMenu(opts))
     }
@@ -3147,7 +3236,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     private fun compactMenu(opts: List<Pair<String, () -> Unit>>): List<Pair<String, () -> Unit>> {
         val adds = opts.filter { it.first.startsWith("Add ") && it.first != "Add widget" }
             .map { (l, a) -> l.removePrefix("Add ").replaceFirstChar { it.uppercase() } to a }
-        val settings = opts.filter { it.first == "Launcher settings" || it.first == "Hidden apps" }
+        val settings = opts.filter { it.first == "Launcher settings" || it.first == "Hidden apps" || it.first == "Phone care" }
         val out = mutableListOf<Pair<String, () -> Unit>>()
         opts.firstOrNull { it.first == "Edit layout" }?.let { out += it }
         out += opt(if (cleaned) "Show widgets" else "Clear screen") { setCleaned(!cleaned) }

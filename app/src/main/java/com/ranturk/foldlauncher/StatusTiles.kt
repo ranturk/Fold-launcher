@@ -32,6 +32,7 @@ import android.text.format.DateFormat
 import android.view.MotionEvent
 import android.view.View
 import java.util.Calendar
+import kotlin.math.max
 import kotlin.math.min
 
 /** Shared look for the small status tiles: rounded gradient, icon in a soft circle, title and status. */
@@ -569,10 +570,17 @@ class CleanFace(
 
     private var needsLocation = false
 
+    /** Glass darkness from Settings (0 light smoke … 100 nearly black); 50 is the original look. */
+    private fun glassTopAlpha(): Int {
+        val g = Prefs.sp(context).getInt("clean_glass", 50).coerceIn(0, 100)
+        return if (g <= 50) 8 + g * 63 / 50 else 71 + (g - 50) * 164 / 50
+    }
+
     private fun glass(c: Canvas, r: RectF, d: Float) {
         val rr = 30 * d
         p.clearShadowLayer()
-        p.shader = LinearGradient(0f, r.top, 0f, r.bottom, 0x47101420, 0x5C0C0F18, Shader.TileMode.CLAMP)
+        val ta = glassTopAlpha(); val ba = min(255, ta + 21)
+        p.shader = LinearGradient(0f, r.top, 0f, r.bottom, (ta shl 24) or 0x101420, (ba shl 24) or 0x0C0F18, Shader.TileMode.CLAMP)
         c.drawRoundRect(r, rr, rr, p)
         p.shader = null
         p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d; p.color = 0x38FFFFFF
@@ -1099,9 +1107,12 @@ class CleanFace(
             // Frosted glass: the wallpaper behind, heavily blurred, with a faint smoky tint for legible
             // text and a milky sheen that's brighter toward the top.
             layerPaint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_ATOP)
-            layerPaint.shader = null; layerPaint.color = 0x2E0C0F18
+            // Preview frost from Settings: 0 = clear glass, 100 = milky; 50 is the original look.
+            val f = Prefs.sp(context).getInt("preview_frost", 50).coerceIn(0, 100)
+            fun lerp(a: Int, mid: Int, b: Int) = if (f <= 50) a + (mid - a) * f / 50 else mid + (b - mid) * (f - 50) / 50
+            layerPaint.shader = null; layerPaint.color = (lerp(20, 46, 80) shl 24) or 0x0C0F18
             c.drawRect(bounds, layerPaint)
-            layerPaint.shader = LinearGradient(0f, bodyTop, 0f, notifBox.bottom, 0x3DFFFFFF, 0x12FFFFFF, Shader.TileMode.CLAMP)
+            layerPaint.shader = LinearGradient(0f, bodyTop, 0f, notifBox.bottom, (lerp(12, 61, 160) shl 24) or 0xFFFFFF, (lerp(0, 18, 80) shl 24) or 0xFFFFFF, Shader.TileMode.CLAMP)
             c.drawRect(bounds, layerPaint)
         } else {
             layerPaint.shader = LinearGradient(0f, bodyTop, 0f, notifBox.bottom, DROP_TOP, DROP_BOTTOM, Shader.TileMode.CLAMP)
@@ -1158,17 +1169,40 @@ class CleanFace(
         val o = open
         val textA = ((o - 0.6f) / 0.35f).coerceIn(0f, 1f)
         if (textA <= 0f) return
+        // The words sit on a steady card of their own: the glass body sloshes and ripples underneath,
+        // but the text never moves with it, so it stays easy to read.
         val box = cardBox
-        val cw = notifBox.width()
-        val cx = box.centerX()
-        val rr = min(28 * d, box.height() / 2)
+        val steadyH = notesHeight(k)
+        val steadyBottom = notifBox.top - PREVIEW_GAP_DP * d
+        val steady = RectF(notifBox.left, steadyBottom - steadyH, notifBox.right, steadyBottom)
         c.save()
-        c.clipPath(android.graphics.Path().apply { addRoundRect(box, rr, rr, android.graphics.Path.Direction.CW) })
-        val content = RectF(cx - cw / 2, box.top, cx + cw / 2, box.top + cardH)
+        // Only clip while the card is still growing, so text never shows outside the glass.
+        if (box.height() < steady.height() - 2 * d) c.clipRect(steady.left, max(box.top, steady.top), steady.right, steady.bottom)
+        val content = RectF(steady.left, steady.top, steady.right, steady.top + steadyH)
         prevKey?.let { pk -> if (fadeT < 1f) { c.save(); c.translate(0f, -10 * d * fadeT); drawNotes(c, pk, content, 0f, textA * (1 - fadeT), d); c.restore() } }
         noteHits.clear()
         c.save(); c.translate(0f, 10 * d * (1 - fadeT)); drawNotes(c, k, content, 0f, textA * (if (prevKey != null) fadeT else 1f), d, record = true); c.restore()
         c.restore()
+        // "Let go to open" once the finger rests on the card.
+        if (armT > 0.02f) {
+            p.shader = null; p.clearShadowLayer()
+            p.textSize = 13 * d; p.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            val label = "Let go to open"
+            val tw = p.measureText(label)
+            val py = steady.bottom - 16 * d
+            val pill = RectF(steady.centerX() - tw / 2 - 14 * d, py - 14 * d, steady.centerX() + tw / 2 + 14 * d, py + 12 * d)
+            p.color = Color.WHITE; p.alpha = (235 * armT * textA).toInt()
+            c.drawRoundRect(pill, 13 * d, 13 * d, p)
+            p.color = 0xFF1B1E2A.toInt(); p.alpha = (255 * armT * textA).toInt()
+            c.drawText(label, steady.centerX() - tw / 2, py + 4.5f * d, p)
+            p.alpha = 255; p.typeface = Typeface.DEFAULT
+        }
+    }
+
+    /** Opens (or closes) the preview on the first app with notifications, so glass settings can be seen live. */
+    fun peekPreview(on: Boolean) {
+        if (on) { if (preview == null) appHits.firstOrNull()?.second?.let { openPreview(it) } else invalidate() }
+        else if (preview != null) closePreview()
     }
 
     /** The app whose icon is nearest the finger along the row. */

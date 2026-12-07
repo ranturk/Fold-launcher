@@ -52,6 +52,8 @@ import kotlin.math.sin
 class BedsideClockActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var face: StandByFace
+    private lateinit var content: View
+    private var stack: BedsideStack? = null
     private lateinit var battery: TextView
     private lateinit var alarmPill: TextView
     private lateinit var apps: LinearLayout
@@ -86,7 +88,7 @@ class BedsideClockActivity : Activity() {
     private fun checkIdle() {
         if (!asleep && night() && System.currentTimeMillis() - lastMotion > 120_000) {
             asleep = true
-            (face.parent as View).animate().alpha(0f).setDuration(1500).start()
+            content.animate().alpha(0f).setDuration(1500).start()
         }
     }
 
@@ -94,7 +96,7 @@ class BedsideClockActivity : Activity() {
         lastMotion = System.currentTimeMillis()
         if (asleep) {
             asleep = false
-            (face.parent as View).animate().alpha(1f).setDuration(400).start()
+            content.animate().alpha(1f).setDuration(400).start()
         }
         main.removeCallbacks(idleCheck)
         main.postDelayed(idleCheck, 121_000)
@@ -108,6 +110,7 @@ class BedsideClockActivity : Activity() {
     private val tick = object : Runnable {
         override fun run() {
             face.invalidate()
+            stack?.minuteTick()
             updateAlarm()
             // Burn-in protection: every 5 minutes nudge everything a few pixels (too small to notice).
             if (++minutes % 5 == 0) {
@@ -142,7 +145,22 @@ class BedsideClockActivity : Activity() {
             colorIdx = sp.getInt("clock_color2_$mode", StandByFace.defaultColor(mode))
             weather = readWeather()
         }
-        root.addView(face, FrameLayout.LayoutParams(-1, -1))
+        // StandBy layout: the clock on the left, a swipeable widget stack on the right.
+        val split = sp.getBoolean("clock_split", true)
+        val holder = FrameLayout(this)
+        holder.addView(face, FrameLayout.LayoutParams(-1, -1))
+        if (split) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(16), dp(18), dp(12), dp(18)) }
+            row.addView(holder, LinearLayout.LayoutParams(0, -1, 1.35f))
+            val st = BedsideStack(this) { wake() }.apply { accent = StandByFace.COLORS[face.colorIdx] }
+            row.addView(st, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(14) })
+            stack = st
+            root.addView(row, FrameLayout.LayoutParams(-1, -1))
+            content = row
+        } else {
+            root.addView(holder, FrameLayout.LayoutParams(-1, -1))
+            content = holder
+        }
 
         battery = TextView(this).apply {
             textSize = 14f
@@ -150,7 +168,8 @@ class BedsideClockActivity : Activity() {
             compoundDrawablePadding = dp(6)
             gravity = Gravity.CENTER_VERTICAL
         }
-        root.addView(battery, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(22), dp(28), 0) })
+        if (split) holder.addView(battery, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(12), dp(4), 0, 0) })
+        else root.addView(battery, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(22), dp(28), 0) })
 
         alarmPill = TextView(this).apply {
             textSize = 15f
@@ -165,13 +184,40 @@ class BedsideClockActivity : Activity() {
 
         apps = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END or Gravity.CENTER_VERTICAL }
         root.addView(apps, FrameLayout.LayoutParams(-2, dp(40), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(28), dp(20)) })
+        if (split) apps.visibility = View.GONE   // the notifications widget covers this
 
         dots = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        root.addView(dots, FrameLayout.LayoutParams(-2, dp(12), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(32) })
+        if (split) holder.addView(dots, FrameLayout.LayoutParams(-2, dp(12), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(14) })
+        else root.addView(dots, FrameLayout.LayoutParams(-2, dp(12), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(32) })
         updateDots()
 
         // Home Assistant sheet
-        sheet = FrameLayout(this).apply {
+        sheet = object : FrameLayout(this) {
+            // Swipe up from the bottom edge to close: the sheet follows the finger, then flies away or springs back.
+            var startY = -1f; var dragging = false
+            override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { startY = if (e.y > height - dp(96)) e.y else -1f; dragging = false }
+                    MotionEvent.ACTION_MOVE -> if (startY >= 0 && startY - e.y > dp(14)) { dragging = true; return true }
+                }
+                return false
+            }
+            override fun onTouchEvent(e: MotionEvent): Boolean {
+                if (!dragging) return super.onTouchEvent(e)
+                val dy = (e.y - startY).coerceAtMost(0f)
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> { translationY = dy; alpha = 1f + dy / (height * 1.4f) }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        dragging = false
+                        if (-dy > dp(110)) animate().translationY(-height.toFloat()).alpha(0f).setDuration(240)
+                            .setInterpolator(android.view.animation.PathInterpolator(0.4f, 0f, 1f, 1f))
+                            .withEndAction { visibility = View.GONE; translationY = 0f; alpha = 1f }.start()
+                        else animate().translationY(0f).alpha(1f).setDuration(320).setInterpolator(android.view.animation.OvershootInterpolator(1.2f)).start()
+                    }
+                }
+                return true
+            }
+        }.apply {
             background = GradientDrawable().apply { setColor(0xF5101215.toInt()); cornerRadius = dp(28).toFloat() }
             visibility = View.GONE
             isClickable = true
@@ -179,7 +225,9 @@ class BedsideClockActivity : Activity() {
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         sheetBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(18), dp(22), dp(22)) }
         scroll.addView(sheetBody)
-        sheet.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+        sheet.addView(scroll, FrameLayout.LayoutParams(-1, -1).apply { bottomMargin = dp(30) })
+        sheet.addView(View(this).apply { background = GradientDrawable().apply { setColor(0x59FFFFFF); cornerRadius = dp(3).toFloat() } },
+            FrameLayout.LayoutParams(dp(48), dp(5), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(12) })
         root.addView(sheet, FrameLayout.LayoutParams(-1, -1).apply { setMargins(dp(20), dp(20), dp(20), dp(20)) })
 
         val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
@@ -240,6 +288,7 @@ class BedsideClockActivity : Activity() {
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { updateBattery(it) }
         Badges.addListener(badgeListener)
         updateApps()
+        stack?.refresh()
         sensors = getSystemService(android.hardware.SensorManager::class.java)
         sensors?.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER)?.let {
             sensors?.registerListener(motion, it, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
@@ -327,6 +376,7 @@ class BedsideClockActivity : Activity() {
     // ------------------------------------------------------------------ Home Assistant sheet
 
     private fun showSheet() {
+        sheet.animate().cancel(); sheet.alpha = 1f
         sheet.visibility = View.VISIBLE
         sheet.translationY = resources.displayMetrics.heightPixels.toFloat()
         sheet.animate().translationY(0f).setDuration(320).start()
@@ -625,6 +675,8 @@ class StandByFace(ctx: Context) : View(ctx) {
             1 -> drawStandBy(c)
             2 -> drawAnalog(c)
             3 -> drawLcd(c)
+            4 -> drawPastel(c)
+            5 -> drawNeon(c)
             else -> drawFlip(c)
         }
     }
@@ -894,8 +946,92 @@ class StandByFace(ctx: Context) : View(ctx) {
         c.drawText("DAY", x0 + total, rowY - dh * 0.21f, p)
     }
 
+    // ---------------------------------------------------------------- chunky pastel
+    private val round = Typeface.create("sans-serif-black", Typeface.NORMAL)
+    private val pastels = intArrayOf(0xFFF7CFD3.toInt(), 0xFFDCC2E8.toInt(), 0xFFFBF4AE.toInt(), 0xFFC5EBD6.toInt())
+
+    private fun drawPastel(c: Canvas) {
+        val now = Date()
+        val digits = DateFormat.format(if (h24()) "HH" else "h", now).toString() + DateFormat.format("mm", now)
+        val stacked = height > width * 0.82f
+        val lines = if (stacked) listOf(digits.dropLast(2), digits.takeLast(2)) else listOf(digits)
+        val maxW = width * 0.84f; val maxH = height * (if (stacked) 0.36f else 0.5f)
+        val size = sizeFor(if (stacked) "88" else "88:88", maxW, maxH, round)
+        p.typeface = round; p.textSize = size; p.textAlign = Paint.Align.LEFT
+        p.strokeJoin = Paint.Join.ROUND; p.strokeWidth = size * 0.07f; p.style = Paint.Style.FILL_AND_STROKE
+        val b = Rect(); p.getTextBounds("8", 0, 1, b)
+        val lineH = b.height() * 1.18f
+        var ci = 0
+        lines.forEachIndexed { li, line ->
+            val colonW = if (!stacked) size * 0.36f else 0f
+            val widths = line.map { p.measureText(it.toString()) * 0.92f }
+            val total = widths.sum() + colonW
+            var x = (width - total) / 2f
+            val base = height * 0.44f - (lines.size - 1) * lineH / 2 + li * lineH - b.exactCenterY()
+            line.forEachIndexed { i, ch ->
+                if (!stacked && i == line.length - 2) {
+                    // Colon: two soft grey pearls.
+                    val cx = x + colonW / 2; val r = size * 0.075f
+                    p.style = Paint.Style.FILL
+                    for (yy in floatArrayOf(base - b.height() * 0.68f, base - b.height() * 0.28f)) {
+                        p.shader = android.graphics.RadialGradient(cx - r * 0.3f, yy - r * 0.4f, r * 1.4f, 0xFFF2F2F2.toInt(), 0xFF8E8E8E.toInt(), android.graphics.Shader.TileMode.CLAMP)
+                        c.drawCircle(cx, yy, r, p)
+                    }
+                    p.shader = null; p.style = Paint.Style.FILL_AND_STROKE
+                    x += colonW
+                }
+                val col = pastels[ci++ % pastels.size]
+                p.color = col; p.setShadowLayer(size * 0.06f, 0f, 0f, (col and 0x00FFFFFF) or 0x66000000)
+                c.drawText(ch.toString(), x, base, p)
+                p.clearShadowLayer()
+                x += widths[i]
+            }
+        }
+        p.style = Paint.Style.FILL
+        if (!h24()) { p.typeface = medium; p.textSize = size * 0.11f; p.color = 0x99FFFFFF.toInt(); p.textAlign = Paint.Align.CENTER
+            c.drawText(DateFormat.format("a", now).toString(), width / 2f, height * 0.9f, p) }
+    }
+
+    // ---------------------------------------------------------------- neon glow
+    private fun drawNeon(c: Canvas) {
+        val now = Date()
+        val h = DateFormat.format(if (h24()) "HH" else "h", now).toString(); val m = DateFormat.format("mm", now).toString()
+        val glow = if (colorIdx == 0) 0xFFFFB24A.toInt() else accent
+        // Dark brick wall.
+        p.style = Paint.Style.FILL
+        val bw = width / 9f; val bh = bw * 0.42f
+        var row = 0; var y = 0f
+        while (y < height) {
+            var x = if (row % 2 == 0) 0f else -bw / 2
+            while (x < width) {
+                p.color = if ((row + (x / bw).toInt()) % 3 == 0) 0xFF141012.toInt() else 0xFF100D0F.toInt()
+                c.drawRoundRect(x + 2, y + 2, x + bw - 2, y + bh - 2, bh * 0.25f, bh * 0.25f, p)
+                x += bw
+            }
+            y += bh; row++
+        }
+        // Warm haze behind the digits.
+        p.shader = android.graphics.RadialGradient(width / 2f, height * 0.45f, maxOf(width, height) * 0.5f, (glow and 0x00FFFFFF) or 0x30000000, 0x00000000, android.graphics.Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), p); p.shader = null
+        val stacked = height > width * 0.82f
+        val lines = if (stacked) listOf(h, m) else listOf("$h:$m")
+        val size = sizeFor(if (stacked) "88" else "88:88", width * 0.8f, height * (if (stacked) 0.36f else 0.48f), medium)
+        p.typeface = Typeface.create("sans-serif", Typeface.BOLD); p.textSize = size; p.textAlign = Paint.Align.CENTER
+        val b = Rect(); p.getTextBounds("8", 0, 1, b); val lineH = b.height() * 1.25f
+        lines.forEachIndexed { li, t ->
+            val base = height * 0.45f - (lines.size - 1) * lineH / 2 + li * lineH - b.exactCenterY()
+            p.style = Paint.Style.STROKE; p.strokeJoin = Paint.Join.ROUND
+            // Outer glow, tube, then the hot white core.
+            p.strokeWidth = size * 0.07f; p.color = glow; p.setShadowLayer(size * 0.16f, 0f, 0f, glow)
+            c.drawText(t, width / 2f, base, p); p.clearShadowLayer()
+            p.strokeWidth = size * 0.022f; p.color = 0xFFFFF4E0.toInt()
+            c.drawText(t, width / 2f, base, p)
+        }
+        p.style = Paint.Style.FILL
+    }
+
     companion object {
-        const val FACES = 4
+        const val FACES = 6
         fun defaultColor(mode: Int) = when (mode) { 1 -> 1; 3 -> 2; else -> 0 }
         /** Warm amber (flip default), StandBy green, cool white, blue, pink, dim red for night. */
         val COLORS = intArrayOf(0xFFFFE3B8.toInt(), 0xFF8CCB8A.toInt(), 0xFFE9ECF1.toInt(), 0xFF7FB2FF.toInt(), 0xFFFF8FB8.toInt(), 0xFFB5463C.toInt())
