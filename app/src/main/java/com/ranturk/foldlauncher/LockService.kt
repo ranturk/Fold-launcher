@@ -18,7 +18,7 @@ class LockService : AccessibilityService() {
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN && Prefs.bool(this, "volume_pill", true) &&
             (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
-            try { VolumePill.show(this, event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) } catch (_: Exception) {}
+            try { VolumeNudge.show(this, event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) } catch (_: Exception) {}
         }
         return false
     }
@@ -26,7 +26,7 @@ class LockService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         Blackout.hide()
-        VolumePill.remove()
+        VolumeNudge.remove()
         instance = null
         return super.onUnbind(intent)
     }

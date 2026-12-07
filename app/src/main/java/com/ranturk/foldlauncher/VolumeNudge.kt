@@ -23,7 +23,7 @@ import kotlin.math.sin
  * (like the app nudge), and its liquid fill sloshes up or down to the new level. It sits on top of
  * everything through the accessibility service and never takes touches or changes what the buttons do.
  */
-object VolumePill {
+object VolumeNudge {
     private var view: PillView? = null
     private var wm: WindowManager? = null
     private val main = Handler(Looper.getMainLooper())
