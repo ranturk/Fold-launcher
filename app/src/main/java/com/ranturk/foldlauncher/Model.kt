@@ -54,6 +54,7 @@ class Item(
         const val VOLUME = "volume"
         const val WIFI = "wifi"
         const val BT = "bt"
+        const val AUTOBLOCK = "autoblock"
         const val FLIPCLOCK = "flipclock"
         const val DESKCAL = "deskcal"
         const val CLEAN = "clean"

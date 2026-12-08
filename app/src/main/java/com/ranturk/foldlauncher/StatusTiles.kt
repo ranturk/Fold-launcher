@@ -298,6 +298,50 @@ class WifiTile(ctx: Context) : StatusTile(ctx, R.drawable.ic_wifi, "Wi‑Fi") {
 }
 
 /** Bluetooth: blue with the connected devices' names, grey when nothing is connected. Tap opens Bluetooth settings. */
+/**
+ * Samsung's Auto Blocker. Android doesn't let other apps switch it, so the tile jumps straight to its
+ * settings page (found on the phone itself, so it survives One UI updates), and shows on/off when the
+ * phone exposes that state.
+ */
+class AutoBlockerTile(ctx: Context) : StatusTile(ctx, R.drawable.ic_lock, "Auto Blocker") {
+    private var state: Boolean? = null
+
+    private fun readState(): Boolean? {
+        val cr = context.contentResolver
+        for (key in listOf("auto_blocker_enabled", "auto_blocker", "maximum_protection_enabled")) {
+            try { Settings.Secure.getString(cr, key)?.toIntOrNull()?.let { return it != 0 } } catch (_: Exception) {}
+            try { Settings.Global.getString(cr, key)?.toIntOrNull()?.let { return it != 0 } } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); state = readState(); invalidate() }
+    override fun onWindowVisibilityChanged(v: Int) { super.onWindowVisibilityChanged(v); if (v == VISIBLE) { state = readState(); invalidate() } }
+
+    override fun active() = state == true
+    override fun status() = when (state) { true -> "On · tap to change"; false -> "Off · tap to change"; null -> "Tap to switch on or off" }
+    override fun colors() = intArrayOf(0xFF3FBF8F.toInt(), 0xFF1E7F63.toInt())
+
+    override fun tap() {
+        val pm = context.packageManager
+        // Look for Samsung's own Auto Blocker screen on this phone.
+        val target = listOf("com.android.settings", "com.samsung.android.sm.devicesecurity", "com.samsung.android.lool", "com.samsung.android.securitysettings")
+            .firstNotNullOfOrNull { pkg ->
+                try {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES).activities
+                        ?.filter { it.exported && (it.name.contains("AutoBlocker", true) || it.name.contains("auto_blocker", true)) }
+                        ?.minByOrNull { it.name.length }
+                        ?.let { Intent().setClassName(pkg, it.name) }
+                } catch (_: Exception) { null }
+            }
+        val fallback = Intent(Settings.ACTION_SECURITY_SETTINGS)
+        for (i in listOfNotNull(target, fallback)) {
+            try { context.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return } catch (_: Exception) {}
+        }
+    }
+}
+
 class BluetoothTile(ctx: Context) : StatusTile(ctx, R.drawable.ic_bluetooth, "Bluetooth") {
     private val adapter: BluetoothAdapter? = ctx.getSystemService(BluetoothManager::class.java)?.adapter
     private var devices = listOf<String>()
@@ -887,39 +931,68 @@ class CleanFace(
     private fun liveNotes(k: String) = NotifStore.byPkg[k.substringBefore('/')].orEmpty().filter { it.key !in dismissedKeys }
 
     private var swipeLift = 0f
+    // Recent finger positions, to spot a quick upward flick.
+    private val flickT = LongArray(8); private val flickY = FloatArray(8); private val flickRow = arrayOfNulls<NotifStore.Note>(8)
+    private var flickN = 0
+    // After a dismissal the rows below glide up into the gap.
+    private var reflowFrom = -1
+    private var reflowH = 0f
+    private var reflowT = 0f
+    private var reflowAnim: android.animation.ValueAnimator? = null
 
     /**
-     * A notification only goes away after a long, deliberate swipe: sideways across the card, or up
-     * well past its top edge. The row follows the finger with some resistance and springs back on a
-     * short swipe, so drifting a little too far no longer dismisses (or closes) anything.
+     * Resting a finger on a notification picks it (it lights up softly). A quick flick upward from there
+     * sends that one away; so does a long swipe sideways. Slow movement only changes which row is
+     * picked, so with several notifications you can choose exactly which one goes.
      */
     private fun trackSwipe(x: Float, y: Float) {
         val d = resources.displayMetrics.density
-        if (y < cardBox.top) {
-            // Above the card: keep the row you were on and lift it with the finger.
-            val row = swipeNote ?: return
-            val up = cardBox.top - y
-            swipeLift = -up * 0.55f
-            swipeDx *= 0.85f
-            if (up > 140 * d) dismissNote(row)
-            invalidate(); return
+        val now = android.os.SystemClock.uptimeMillis()
+        val onRow = if (y >= cardBox.top) noteHits.firstOrNull { it.first.contains(x, y) }?.second else null
+        if (onRow != null && onRow !== swipeNote) { swipeNote = onRow; swipeX0 = x; swipeDx = 0f }
+        val i = flickN % 8
+        flickT[i] = now; flickY[i] = y; flickRow[i] = onRow ?: swipeNote; flickN++
+        // Flick: moved up more than 36dp within the last 160ms.
+        var from = -1
+        for (k in 1..minOf(7, flickN - 1)) {
+            val j = (flickN - 1 - k) % 8
+            if (now - flickT[j] > 160) break
+            from = j
         }
-        swipeLift = 0f
-        val row = noteHits.firstOrNull { it.first.contains(x, y) }?.second
-        if (row == null || row !== swipeNote) { swipeNote = row; swipeX0 = x; swipeDx = 0f; invalidate(); return }
-        val raw = x - swipeX0
-        swipeDx = raw * 0.6f
-        if (kotlin.math.abs(raw) > 190 * d) dismissNote(row)
+        if (from >= 0 && flickY[from] - y > 36 * d) {
+            val row = flickRow[from]
+            if (row != null && row.key !in dismissedKeys) {
+                flickN = 0
+                dismissNote(row); return
+            }
+        }
+        if (onRow != null) {
+            val raw = x - swipeX0
+            swipeDx = raw * 0.6f
+            if (kotlin.math.abs(raw) > 190 * d) { dismissNote(onRow); return }
+        } else swipeDx *= 0.8f
         invalidate()
     }
 
     private fun dismissNote(row: NotifStore.Note) {
+        val idx = noteHits.indexOfFirst { it.second === row }
+        val h = noteHits.getOrNull(idx)?.first?.height() ?: 0f
         dismissedKeys += row.key
         BadgeService.dismiss(row.key)
         dismissedThisTouch = true
         swipeNote = null; swipeDx = 0f; swipeLift = 0f
+        if (idx >= 0 && h > 0f) {
+            reflowFrom = idx; reflowH = h
+            reflowAnim?.cancel()
+            reflowAnim = android.animation.ValueAnimator.ofFloat(1f, 0f).apply {
+                duration = 380; interpolator = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+                addUpdateListener { reflowT = it.animatedValue as Float; invalidate() }
+                start()
+            }
+        }
         performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
         kickJelly(0.7f)
+        invalidate()
     }
 
     /**
@@ -1363,8 +1436,14 @@ class CleanFace(
             if (y + 40 * d > box.bottom - pad * 0.6f) return@forEachIndexed
             val sliding = record && note === swipeNote && (swipeDx != 0f || swipeLift != 0f)
             val rowA = a
-            if (sliding) {
-                c.save(); c.translate(swipeDx, swipeLift)
+            val shift = if (record && reflowFrom >= 0 && i >= reflowFrom) reflowH * reflowT else 0f
+            if (sliding || shift != 0f) {
+                c.save(); c.translate(if (sliding) swipeDx else 0f, (if (sliding) swipeLift else 0f) + shift)
+            }
+            if (record && note === swipeNote && overCard) {
+                // The picked row glows softly.
+                p.color = 0x1FFFFFFF
+                c.drawRoundRect(box.left + pad * 0.4f, y - 9 * d, box.right - pad * 0.4f, y + 36 * d, 12 * d, 12 * d, p)
             }
             val a = if (sliding) (rowA * (1f - (kotlin.math.abs(swipeDx) + kotlin.math.abs(swipeLift)) / (160 * d)).coerceIn(0.2f, 1f)).toInt() else rowA
             if (i > 0) { p.color = Color.WHITE; p.alpha = (a * 0.12f).toInt(); c.drawRect(box.left + pad, y - 7 * d, box.right - pad, y - 6 * d, p) }
@@ -1379,7 +1458,7 @@ class CleanFace(
             val lines = wrapText(note.text, tw, if (notes.size == 1) 4 else 2)
             lines.forEachIndexed { li, l -> c.drawText(l, box.left + pad, y + 34 * d + li * 19 * d, p) }
             val rowEnd = y + 34 * d + lines.size * 19 * d + 12 * d
-            if (sliding) c.restore()
+            if (sliding || shift != 0f) c.restore()
             if (record) noteHits += RectF(box.left, y - 7 * d, box.right, rowEnd - 5 * d) to note
             y = rowEnd
         }

@@ -29,6 +29,9 @@ object VolumeNudge {
     private val main = Handler(Looper.getMainLooper())
     private val hide = Runnable { view?.leave() }
 
+    /** Refreshes the fill to [stream]'s current level, if the blob is showing. */
+    fun update(svc: AccessibilityService, stream: Int) { view?.setLevel(level(svc, stream)) }
+
     /** [stream] is the one we just changed ourselves (-1: the system is changing it, so guess). */
     fun show(svc: AccessibilityService, up: Boolean, stream: Int = -1) {
         val v = view ?: attach(svc) ?: return

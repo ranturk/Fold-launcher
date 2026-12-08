@@ -75,8 +75,8 @@
         <SwitchPreferenceCompat
             app:defaultValue="true"
             app:key="widget_ring"
-            app:summary="A wave of light flows around a widget while its app has a notification"
-            app:title="Notification glow on widgets" />
+            app:summary="A widget wiggles every few seconds while its app has a notification"
+            app:title="Wiggle widgets with notifications" />
     </PreferenceCategory>
 
     <PreferenceCategory app:title="Jarvis">

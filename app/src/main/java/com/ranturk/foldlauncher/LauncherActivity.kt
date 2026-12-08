@@ -1031,6 +1031,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             }
             Item.WIFI -> WifiTile(this).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
             Item.BT -> BluetoothTile(this).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
+            Item.AUTOBLOCK -> AutoBlockerTile(this).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
             Item.FLIPCLOCK -> FlipClockCard(this) { appMatching("clock")?.let { k -> repo.launch(k, root) } }
                 .apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
             Item.DESKCAL -> DeskCalendarCard(this) { appMatching("calendar")?.let { k -> repo.launch(k, root) } }
@@ -1206,10 +1207,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         card.clipToOutline = true
         card.addView(v, FrameLayout.LayoutParams(MATCH, MATCH))
         slot.addView(card, FrameLayout.LayoutParams(MATCH, MATCH))
-        // A wave of light flows around the widget while its app has a notification.
+        // The widget wiggles now and then while its app has a notification.
         if (item.type == Item.WIDGET && Prefs.bool(this, "widget_ring", true)) {
             widgets.awm.getAppWidgetInfo(item.widgetId)?.provider?.packageName?.let { pkg ->
-                slot.addView(NotifyRing(this, 26f, 0f) { NotifStore.byPkg[pkg]?.isNotEmpty() == true }, FrameLayout.LayoutParams(MATCH, MATCH))
+                slot.clipChildren = false; slot.clipToPadding = false
+                slot.addView(NotifyRing(this, { NotifStore.byPkg[pkg]?.isNotEmpty() == true }) { card }, FrameLayout.LayoutParams(1, 1))
             }
         }
         slot.setOnLongClickListener { v.performLongClick() }
@@ -1288,6 +1290,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 place(Item(Item.BT), 2, 1)
                 askPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
             },
+            opt("Auto Blocker") { place(Item(Item.AUTOBLOCK), 2, 1) },
             opt("VPN button") { place(Item(Item.VPN), 1, 2) },
             opt("VPN card (wide)") { place(Item(Item.VPN), wide, 1) },
             opt("Media player") { place(Item(Item.MEDIA), wide, 1) },

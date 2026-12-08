@@ -37,9 +37,16 @@ class LockService : AccessibilityService() {
                 // e.g. Do Not Disturb rules: let the system handle this press.
                 return false
             }
-            val changed = streams.firstOrNull { am.getStreamVolume(it) != before[it] }
-            if (changed != null) lastStream = changed
-            try { VolumeNudge.show(this, code == KeyEvent.KEYCODE_VOLUME_UP, lastStream) } catch (_: Exception) {}
+            val up = code == KeyEvent.KEYCODE_VOLUME_UP
+            // Samsung may apply the change a moment later: look for whichever stream actually moved,
+            // and fill the blob to that stream's level (media when nothing has moved yet).
+            fun find() = streams.firstOrNull { am.getStreamVolume(it) != before[it] }
+            find()?.let { lastStream = it }
+            val guess = if (lastStream >= 0) lastStream else android.media.AudioManager.STREAM_MUSIC
+            try { VolumeNudge.show(this, up, guess) } catch (_: Exception) {}
+            for (delay in longArrayOf(40, 120, 260)) handler.postDelayed({
+                find()?.let { s -> lastStream = s; try { VolumeNudge.update(this, s) } catch (_: Exception) {} }
+            }, delay)
         }
         return true
     }
@@ -47,6 +54,7 @@ class LockService : AccessibilityService() {
     private val streams = listOf(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.STREAM_RING,
         android.media.AudioManager.STREAM_NOTIFICATION, android.media.AudioManager.STREAM_ALARM)
     private var lastStream = -1
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     override fun onInterrupt() {}
 
     override fun onUnbind(intent: Intent?): Boolean {
