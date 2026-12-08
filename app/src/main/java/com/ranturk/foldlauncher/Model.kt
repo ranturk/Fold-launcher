@@ -17,6 +17,8 @@ class Item(
     var w: Int = 1,
     var h: Int = 1,
     var style: String? = null,
+    /** See-through-ness for this item, 15–100; -1 follows the home screen setting. */
+    var alpha: Int = -1,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("type", type)
@@ -26,6 +28,7 @@ class Item(
         put("apps", JSONArray().apply { apps.forEach { put(it) } })
         put("x", x); put("y", y); put("w", w); put("h", h)
         style?.let { put("style", it) }
+        if (alpha >= 0) put("alpha", alpha)
     }
 
     companion object {
@@ -70,6 +73,7 @@ class Item(
                 apps = list,
                 x = o.optInt("x"), y = o.optInt("y"), w = o.optInt("w", 1), h = o.optInt("h", 1),
                 style = if (o.has("style")) o.getString("style") else null,
+                alpha = o.optInt("alpha", -1),
             )
         }
     }

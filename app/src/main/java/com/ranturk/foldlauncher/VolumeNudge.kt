@@ -19,8 +19,9 @@ import kotlin.math.sin
 
 /**
  * A liquid volume blob that flows out of the screen edge beside the volume buttons and fills up as
- * the volume rises. It sits on top of
- * everything through the accessibility service and never takes touches or changes what the buttons do.
+ * the volume rises: solid dark glass with a light grey liquid. It sits on top of everything through the
+ * accessibility service and never takes touches. LockService changes the volume itself (without the
+ * system slider) except during calls.
  */
 object VolumeNudge {
     private var view: PillView? = null
@@ -28,12 +29,16 @@ object VolumeNudge {
     private val main = Handler(Looper.getMainLooper())
     private val hide = Runnable { view?.leave() }
 
-    fun show(svc: AccessibilityService, up: Boolean) {
+    /** [stream] is the one we just changed ourselves (-1: the system is changing it, so guess). */
+    fun show(svc: AccessibilityService, up: Boolean, stream: Int = -1) {
         val v = view ?: attach(svc) ?: return
         v.nudge(up)
-        // The system changes the volume right after the press; read it a moment later.
-        main.postDelayed({ v.setLevel(level(svc)) }, 40)
-        main.postDelayed({ v.setLevel(level(svc)) }, 180)
+        if (stream >= 0) v.setLevel(level(svc, stream))
+        else {
+            // The system changes the volume right after the press; read it a moment later.
+            main.postDelayed({ v.setLevel(level(svc)) }, 40)
+            main.postDelayed({ v.setLevel(level(svc)) }, 180)
+        }
         main.removeCallbacks(hide)
         main.postDelayed(hide, 1700)
     }
@@ -45,9 +50,9 @@ object VolumeNudge {
         view = null
     }
 
-    private fun level(c: Context): Float {
+    private fun level(c: Context, forced: Int = -1): Float {
         val am = c.getSystemService(AudioManager::class.java) ?: return 0f
-        val stream = when {
+        val stream = if (forced >= 0) forced else when {
             am.mode == AudioManager.MODE_IN_CALL || am.mode == AudioManager.MODE_IN_COMMUNICATION -> AudioManager.STREAM_VOICE_CALL
             am.isMusicActive -> AudioManager.STREAM_MUSIC
             else -> AudioManager.STREAM_RING
@@ -171,7 +176,7 @@ object VolumeNudge {
             // Soft shadow, then smoky frosted glass.
             p.shader = null; p.color = 0x40000000; p.setShadowLayer(16 * d, -3 * d, 4 * d, 0x55000000)
             c.drawPath(path, p); p.clearShadowLayer()
-            p.shader = LinearGradient(edge - out, 0f, edge, 0f, 0xE6363C50.toInt(), 0xF01C202B.toInt(), Shader.TileMode.CLAMP)
+            p.shader = LinearGradient(edge - out, 0f, edge, 0f, 0xFF262931.toInt(), 0xFF15171C.toInt(), Shader.TileMode.CLAMP)
             c.drawPath(path, p)
             // Liquid fill rising to the volume level, sloshing as it moves.
             c.save(); c.clipPath(path)
@@ -186,15 +191,15 @@ object VolumeNudge {
                 fill.lineTo(x, y)
             }
             fill.lineTo(edge, height.toFloat()); fill.close()
-            p.shader = LinearGradient(0f, surface, 0f, bot, 0xFFFFFFFF.toInt(), 0xFFB9C9FF.toInt(), Shader.TileMode.CLAMP)
+            p.shader = LinearGradient(0f, surface, 0f, bot, 0xFFE4E6EA.toInt(), 0xFFB4B8C0.toInt(), Shader.TileMode.CLAMP)
             c.drawPath(fill, p)
             // Glassy sheen down the outer side.
-            p.shader = LinearGradient(edge - out, 0f, edge - out * 0.45f, 0f, 0x38FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+            p.shader = LinearGradient(edge - out, 0f, edge - out * 0.45f, 0f, 0x26FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
             c.drawPath(path, p)
             p.shader = null
             c.restore()
             // Rim light.
-            p.style = Paint.Style.STROKE; p.strokeWidth = 1.2f * d; p.color = 0x47FFFFFF
+            p.style = Paint.Style.STROKE; p.strokeWidth = 1.2f * d; p.color = 0x2EFFFFFF
             c.drawPath(path, p); p.style = Paint.Style.FILL
             // Speaker icon near the bottom, dark when the liquid covers it.
             if (s > 0.6f) (if (target <= 0.001f) iconOff else icon)?.let {

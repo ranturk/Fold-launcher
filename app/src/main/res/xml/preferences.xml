@@ -46,7 +46,7 @@
         <SwitchPreferenceCompat
             app:defaultValue="true"
             app:key="volume_pill"
-            app:summary="A glassy pill slides in beside the volume buttons. Needs the accessibility setting below turned on (off and on again once after updating)."
+            app:summary="A dark liquid blob flows out of the screen edge and fills with the volume, in place of Samsung's slider (which still shows during calls). Needs the accessibility setting below turned on."
             app:title="Volume animation" />
         <Preference
             app:key="lock_service"
@@ -70,8 +70,13 @@
             app:title="Phone care" />
         <Preference
             app:key="widget_alpha_sheet"
-            app:summary="Make widgets see-through, adjusted live. Each widget can also have its own, from its style menu."
-            app:title="Widget transparency" />
+            app:summary="Make everything on the home screen see-through, adjusted live. Each item can have its own: long-press it, then Fade."
+            app:title="Transparency" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:key="widget_ring"
+            app:summary="A wave of light flows around a widget while its app has a notification"
+            app:title="Notification glow on widgets" />
     </PreferenceCategory>
 
     <PreferenceCategory app:title="Jarvis">

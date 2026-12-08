@@ -323,39 +323,45 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         glassSheet = wrap
     }
 
-    // ---------------------------------------------------------------- widget transparency, adjusted live
-    private fun widgetAlpha(item: Item): Float {
+    // ---------------------------------------------------------------- transparency for everything on the home screen, adjusted live
+    private fun itemAlpha(item: Item): Float {
         val sp = Prefs.sp(this)
-        val own = sp.getInt("widget_alpha_${item.widgetId}", -1)
+        val own = if (item.alpha >= 0) item.alpha
+            else if (item.type == Item.WIDGET) sp.getInt("widget_alpha_${item.widgetId}", -1) else -1
         return (if (own >= 0) own else sp.getInt("widget_alpha", 100)).coerceIn(15, 100) / 100f
     }
 
-    /** The widget's glass card when it has one (so the card fades too), otherwise the widget itself. */
-    private fun alphaTarget(w: View): View {
-        val p = w.parent as? View
-        return if (p != null && p !is CellLayout && p.parent != null && p.parent !is CellLayout) p else w
-    }
+    /** Resting alpha of home cells that fade as a whole (so the clean screen and drags restore it). */
+    private val restAlphas = java.util.WeakHashMap<View, Float>()
+    private fun restAlpha(v: View) = restAlphas[v] ?: 1f
 
-    private fun applyWidgetAlpha() {
-        itemViews.keys.toList().filter { it.type == Item.WIDGET }.forEach { item ->
-            widgets.viewFor(item.widgetId)?.let { alphaTarget(it).alpha = widgetAlpha(item) }
+    /** Fades a card's glass along with its content; other items fade as a whole. */
+    private fun applyItemAlpha(item: Item, cell: View) {
+        val a = itemAlpha(item)
+        if (item.type in Item.CARDS && cell is FrameLayout && cell.childCount > 0) {
+            cell.getChildAt(0).alpha = a
+        } else {
+            restAlphas[cell] = a
+            if (cell.visibility == View.VISIBLE && !(cleaned && cell !is CleanTile)) cell.alpha = a
         }
     }
 
-    /** Sliders for widget see-through-ness: all widgets, and (from a widget's menu) that one widget. */
+    private fun applyAllAlpha() { itemViews.entries.toList().forEach { (item, cell) -> applyItemAlpha(item, cell) } }
+
+    /** Sliders for see-through-ness: everything on the home screen, and (from an item's edit buttons) that one item. */
     private fun openWidgetAlphaSheet(item: Item?) {
         if (glassSheet != null) return
         val sp = Prefs.sp(this)
-        val ownKey = item?.let { "widget_alpha_${it.widgetId}" }
+        val master = "widget_alpha"
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = Ui.panel(this@LauncherActivity, 26)
             setPadding(dp(22), dp(18), dp(22), dp(14))
             isClickable = true
         }
-        card.addView(TextView(this).apply { text = "Widget transparency"; textSize = 19f; setTextColor(Color.WHITE); typeface = android.graphics.Typeface.DEFAULT_BOLD })
+        card.addView(TextView(this).apply { text = "Transparency"; textSize = 19f; setTextColor(Color.WHITE); typeface = android.graphics.Typeface.DEFAULT_BOLD })
         val bars = ArrayList<android.widget.SeekBar>()
-        fun slider(label: String, hint: String, key: String, start: Int) {
+        fun slider(label: String, hint: String, start: Int, set: (Int) -> Unit) {
             card.addView(TextView(this).apply { text = label; textSize = 14f; setTextColor(0xE6FFFFFF.toInt()); setPadding(0, dp(14), 0, 0) })
             card.addView(TextView(this).apply { text = hint; textSize = 12f; setTextColor(0x8CFFFFFF.toInt()) })
             card.addView(android.widget.SeekBar(this).apply {
@@ -365,26 +371,35 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(sb: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
                         if (!fromUser) return
-                        sp.edit().putInt(key, p).apply(); applyWidgetAlpha()
+                        set(p); applyAllAlpha()
                     }
                     override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
-                    override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {}
+                    override fun onStopTrackingTouch(sb: android.widget.SeekBar?) { if (item != null) save() }
                 })
                 bars += this
             }, LinearLayout.LayoutParams(MATCH, dp(40)))
         }
-        if (ownKey != null) slider("This widget", "Overrides the setting for all widgets", ownKey,
-            sp.getInt(ownKey, -1).takeIf { it >= 0 } ?: sp.getInt("widget_alpha", 100))
-        slider("All widgets", "Solid on the right, see-through on the left", "widget_alpha", sp.getInt("widget_alpha", 100))
+        val what = when (item?.type) { null -> ""; Item.APP -> "This app"; Item.WIDGET -> "This widget"; else -> "This tile" }
+        if (item != null) slider(what, "Overrides the setting for everything", (itemAlpha(item) * 100).roundToInt()) { p ->
+            item.alpha = p
+            if (item.type == Item.WIDGET) sp.edit().remove("widget_alpha_${item.widgetId}").apply()
+        }
+        slider("Everything on the home screen", "Widgets, apps and tiles. Solid on the right, see-through on the left", sp.getInt(master, 100)) { p ->
+            sp.edit().putInt(master, p).apply()
+            if (item != null && item.alpha < 0 && sp.getInt("widget_alpha_${item.widgetId}", -1) < 0) bars.firstOrNull()?.progress = p
+        }
         card.addView(LinearLayout(this).apply {
             gravity = Gravity.END
             addView(TextView(this@LauncherActivity).apply {
-                text = if (ownKey != null) "Match all widgets" else "Reset"
+                text = if (item != null) "Match everything" else "Reset"
                 textSize = 14f; setTextColor(0xB3FFFFFF.toInt()); setPadding(dp(14), dp(10), dp(14), dp(10))
                 setOnClickListener {
-                    if (ownKey != null) { sp.edit().remove(ownKey).apply(); bars.firstOrNull()?.progress = sp.getInt("widget_alpha", 100) }
-                    else { sp.edit().putInt("widget_alpha", 100).apply(); bars.forEach { it.progress = 100 } }
-                    applyWidgetAlpha()
+                    if (item != null) {
+                        item.alpha = -1
+                        if (item.type == Item.WIDGET) sp.edit().remove("widget_alpha_${item.widgetId}").apply()
+                        save(); bars.firstOrNull()?.progress = sp.getInt(master, 100)
+                    } else { sp.edit().putInt(master, 100).apply(); bars.forEach { it.progress = 100 } }
+                    applyAllAlpha()
                 }
             })
             addView(TextView(this@LauncherActivity).apply {
@@ -933,9 +948,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         for (item in page) {
             val v = viewForItem(item, Source.HOME, index) ?: continue
             val cell = if (item.type in Item.CARDS) cardFor(item, v) else v
-            if (item.type == Item.WIDGET) alphaTarget(v).alpha = widgetAlpha(item)
             itemViews[item] = cell
             cl.addCell(cell, item.x, item.y, item.w, item.h)
+            applyItemAlpha(item, cell)
             // Rebuilt while the screen is cleared (e.g. after unlocking): stay hidden.
             if (cleaned && cell !is CleanTile) { cell.alpha = 0f; cell.visibility = View.INVISIBLE }
         }
@@ -958,7 +973,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     bind(icon, repo.label(key))
                     val bold = Prefs.bool(this@LauncherActivity, "bubble_apps", true)
                     if (pill) makePill(if (bold) vividColor(icon) else iconColor(icon), if (bold) repo.mono(key) else null)
-                    if (bubble) makeBubble(vividColor(icon), repo.mono(key))
+                    if (bubble) { makeBubble(vividColor(icon), repo.mono(key)); showSenders(key.substringBefore('/')) }
                     Badges.bind(this, listOf(key))
                     setOnClickListener { repo.launch(key, it) }
                     setOnLongClickListener {
@@ -1140,9 +1155,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         for (item in feed) {
             val v = viewForItem(item, Source.HOME, pos) ?: continue
             val cell = if (item.type in Item.CARDS) cardFor(item, v) else v
-            if (item.type == Item.WIDGET) alphaTarget(v).alpha = widgetAlpha(item)
             itemViews[item] = cell
             cl.addCell(cell, item.x, item.y, item.w, item.h)
+            applyItemAlpha(item, cell)
         }
         col.addView(cl, LinearLayout.LayoutParams(MATCH, WRAP))
         col.addView(TextView(this).apply {
@@ -1191,6 +1206,12 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         card.clipToOutline = true
         card.addView(v, FrameLayout.LayoutParams(MATCH, MATCH))
         slot.addView(card, FrameLayout.LayoutParams(MATCH, MATCH))
+        // A wave of light flows around the widget while its app has a notification.
+        if (item.type == Item.WIDGET && Prefs.bool(this, "widget_ring", true)) {
+            widgets.awm.getAppWidgetInfo(item.widgetId)?.provider?.packageName?.let { pkg ->
+                slot.addView(NotifyRing(this, 26f, 0f) { NotifStore.byPkg[pkg]?.isNotEmpty() == true }, FrameLayout.LayoutParams(MATCH, MATCH))
+            }
+        }
         slot.setOnLongClickListener { v.performLongClick() }
         return slot
     }
@@ -2226,7 +2247,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         flipDir = 0
         cancelTrayOpen()
         root.removeView(d.float)
-        d.view.alpha = 1f
+        d.view.alpha = restAlpha(d.view)
         clearTargets()
         dropZone.visibility = View.GONE
         setZoneHot(false)
@@ -2291,6 +2312,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         private val done = RectF()
         private val styleBtn = RectF()
         private val removeBtn = RectF()
+        private val fadeBtn = RectF()
 
         private fun grid(): Grid? = gridAt(pager.currentItem)
 
@@ -2339,22 +2361,29 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     canvas.drawCircle(hx, hy, dp(9).toFloat(), dotRing)
                 }
             }
-            val w = dp(96).toFloat()
+            val gapB = dp(10).toFloat()
+            val w = min(dp(96).toFloat(), (width - gapB * 5) / 4f)
             val top = (topInset + dp(10)).toFloat()
-            done.set(width / 2f - w / 2, top, width / 2f + w / 2, top + dp(40))
+            // With an item picked: [Style] [Fade] [Done] [Remove]; otherwise just Done in the middle.
+            val doneX = if (item != null) width / 2f + gapB / 2 else width / 2f - w / 2
+            done.set(doneX, top, doneX + w, top + dp(40))
             canvas.drawRoundRect(done, dp(20).toFloat(), dp(20).toFloat(), doneBg)
             canvas.drawText("Done", done.centerX(), done.centerY() - (doneText.descent() + doneText.ascent()) / 2, doneText)
             if (item != null) {
-                styleBtn.set(done.left - dp(12) - w, top, done.left - dp(12), top + dp(40))
-                removeBtn.set(done.right + dp(12), top, done.right + dp(12) + w, top + dp(40))
+                fadeBtn.set(done.left - gapB - w, top, done.left - gapB, top + dp(40))
+                styleBtn.set(fadeBtn.left - gapB - w, top, fadeBtn.left - gapB, top + dp(40))
+                removeBtn.set(done.right + gapB, top, done.right + gapB + w, top + dp(40))
                 canvas.drawRoundRect(styleBtn, dp(20).toFloat(), dp(20).toFloat(), doneBg)
+                canvas.drawRoundRect(fadeBtn, dp(20).toFloat(), dp(20).toFloat(), doneBg)
                 canvas.drawRoundRect(removeBtn, dp(20).toFloat(), dp(20).toFloat(), doneBg)
                 val ty = styleBtn.centerY() - (doneText.descent() + doneText.ascent()) / 2
                 canvas.drawText(if (item?.type == Item.APP) "Options" else "Style", styleBtn.centerX(), ty, doneText)
+                canvas.drawText("Fade", fadeBtn.centerX(), ty, doneText)
                 canvas.drawText("Remove", removeBtn.centerX(), ty, doneText)
             } else {
                 styleBtn.setEmpty()
                 removeBtn.setEmpty()
+                fadeBtn.setEmpty()
             }
         }
 
@@ -2369,11 +2398,14 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                         return true
                     }
                     item?.let { sel ->
+                        if (fadeBtn.contains(e.x, e.y)) {
+                            openWidgetAlphaSheet(sel)
+                            return true
+                        }
                         if (styleBtn.contains(e.x, e.y)) {
                             when {
                                 sel.type == Item.WIDGET -> menu("Widget", listOf(
                                     opt("Card style…") { styleMenu(sel) },
-                                    opt("Transparency…") { root.postDelayed({ openWidgetAlphaSheet(sel) }, 200) },
                                     opt("When tapped, open…") {
                                         menu("When tapped", listOf(
                                             opt("The widget's own action") { sel.title = null; saveAndRefresh() },
@@ -3263,6 +3295,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     }
 
     private var cleanFace: CleanFace? = null
+    private var cleanGear: View? = null
+    private var lastFlyStyle = -1
 
     /** Big clock, date and weather on almost-clear glass, shown while the widgets are away. */
     private fun showCleanFace(on: Boolean) {
@@ -3275,7 +3309,15 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             f.backdrop = bg
             // Below the drawer panel, so the drawer always covers it cleanly.
             root.addView(f, root.indexOfChild(panel).coerceAtLeast(0), FrameLayout.LayoutParams(MATCH, MATCH).apply { topMargin = topInset + (root.height * 0.06f).toInt() })
-            f.onGlassSettings = { openGlassSheet() }
+            // Frosted gear in the bottom-right corner (above the dock when it's along the bottom).
+            val navB = root.rootWindowInsets?.getInsets(android.view.WindowInsets.Type.navigationBars())?.bottom ?: 0
+            val dockGap = if (::dock.isInitialized && dock.isShown && dock.height > 0 && dock.top > root.height / 2) root.height - dock.top else navB
+            val gear = GlassGear(this) { openGlassSheet() }
+            root.addView(gear, root.indexOfChild(f) + 1, FrameLayout.LayoutParams(dp(50), dp(50), Gravity.BOTTOM or Gravity.END).apply {
+                rightMargin = dp(18); bottomMargin = dockGap + dp(16)
+            })
+            gear.alpha = 0f; gear.animate().alpha(1f).setStartDelay(500).setDuration(400).start()
+            cleanGear = gear
             f.alpha = 0f; f.translationY = dp(40).toFloat(); f.scaleX = 0.96f; f.scaleY = 0.96f
             f.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setStartDelay(260).setDuration(600)
                 .setInterpolator(android.view.animation.DecelerateInterpolator(1.8f)).start()
@@ -3283,6 +3325,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         } else {
             val f = cleanFace ?: return
             cleanFace = null
+            cleanGear?.let { g -> cleanGear = null; g.animate().alpha(0f).setStartDelay(0).setDuration(200).withEndAction { root.removeView(g) }.start() }
             f.animate().alpha(0f).translationY(dp(30).toFloat()).setStartDelay(0).setDuration(260)
                 .withEndAction { root.removeView(f) }.start()
         }
@@ -3297,18 +3340,49 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         val all = (0 until cl.childCount).map { cl.getChildAt(it) }
         all.filterIsInstance<CleanTile>().forEach { it.on = on }
         val kids = all.filter { it !is CleanTile }.sortedBy { it.top + it.left / 4 }
+        // A different motion each time: drift, scatter, pop, sweep, sink or flip.
+        var style = kotlin.random.Random.nextInt(6)
+        if (style == lastFlyStyle) style = (style + 1 + kotlin.random.Random.nextInt(5)) % 6
+        lastFlyStyle = style
+        val w = root.width.toFloat()
+        val cx = w / 2f; val cy = h / 2f
+        fun awayState(v: View, i: Int): FloatArray {
+            // translationX, translationY, rotation, rotationX, scale
+            val vx = v.left + v.width / 2f - cx; val vy = v.top + v.height / 2f - cy
+            return when (style) {
+                0 -> floatArrayOf(vx * 0.25f, -h * (0.7f + (i % 3) * 0.12f), if (i % 2 == 0) -6f else 6f, 0f, 1f)
+                1 -> floatArrayOf(vx * 1.6f + (if (vx < 0) -w * 0.3f else w * 0.3f), vy * 1.6f, vx / w * 30f, 0f, 0.6f)
+                2 -> floatArrayOf(0f, 0f, 0f, 0f, 0.15f)
+                3 -> floatArrayOf(if (vx < 0) -w * 0.9f else w * 0.9f, vy * 0.1f, if (vx < 0) -10f else 10f, 0f, 0.9f)
+                4 -> floatArrayOf(vx * 0.1f, h * (0.75f + (i % 3) * 0.1f), if (i % 2 == 0) 14f else -14f, 0f, 0.95f)
+                else -> floatArrayOf(0f, -dp(30).toFloat(), 0f, 90f, 0.9f)
+            }
+        }
+        val outEase = when (style) {
+            2 -> android.view.animation.AnticipateInterpolator(1.6f)
+            4 -> android.view.animation.AccelerateInterpolator(1.6f)
+            else -> ease
+        }
         kids.forEachIndexed { i, v ->
             v.animate().cancel()
+            v.cameraDistance = w * 8
             if (on) {
-                // Drift up and away, each a beat after the last, with a little tilt.
-                v.animate().translationY(-h * (0.7f + (i % 3) * 0.12f)).translationX(((v.left + v.width / 2f) - root.width / 2f) * 0.25f)
-                    .rotation(if (i % 2 == 0) -6f else 6f).alpha(0f).setStartDelay((i * 28L).coerceAtMost(500))
-                    .setDuration(520).setInterpolator(ease).withEndAction { v.visibility = View.INVISIBLE }.start()
+                val s = awayState(v, i)
+                v.animate().translationX(s[0]).translationY(s[1]).rotation(s[2]).rotationX(s[3]).scaleX(s[4]).scaleY(s[4]).alpha(0f)
+                    .setStartDelay((i * (if (style == 2) 40L else 28L)).coerceAtMost(500))
+                    .setDuration(if (style == 2) 420 else 520).setInterpolator(outEase)
+                    .withEndAction { v.visibility = View.INVISIBLE }.start()
             } else {
-                v.visibility = View.VISIBLE
-                v.animate().translationY(0f).translationX(0f).rotation(0f).alpha(1f)
-                    .setStartDelay(((kids.size - i) * 22L).coerceAtMost(420)).setDuration(560)
-                    .setInterpolator(android.view.animation.DecelerateInterpolator(1.8f)).withEndAction(null).start()
+                if (v.visibility != View.VISIBLE) {
+                    // Come back in this time's style.
+                    val s = awayState(v, i)
+                    v.translationX = s[0]; v.translationY = s[1]; v.rotation = s[2]; v.rotationX = s[3]; v.scaleX = s[4]; v.scaleY = s[4]
+                    v.visibility = View.VISIBLE
+                }
+                v.animate().translationY(0f).translationX(0f).rotation(0f).rotationX(0f).scaleX(1f).scaleY(1f).alpha(restAlpha(v))
+                    .setStartDelay(((kids.size - i) * 22L).coerceAtMost(420)).setDuration(if (style == 2) 520 else 560)
+                    .setInterpolator(if (style == 2) android.view.animation.OvershootInterpolator(1.4f) else android.view.animation.DecelerateInterpolator(1.8f))
+                    .withEndAction(null).start()
             }
         }
     }
@@ -3745,7 +3819,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         // The dock rides up with the sheet, revealing the tray underneath it.
         val openness = if (h > 0f) (1f - t / h).coerceIn(0f, 1f) else 0f
         // The clean screen sits under the drawer and fades out as the drawer comes up.
-        cleanFace?.let { f ->
+        listOfNotNull(cleanFace, cleanGear).forEach { f ->
             if (openness > 0.001f || f.visibility == View.INVISIBLE) {
                 f.alpha = (1f - openness * 2.2f).coerceIn(0f, 1f)
                 f.visibility = if (f.alpha <= 0.01f) View.INVISIBLE else View.VISIBLE

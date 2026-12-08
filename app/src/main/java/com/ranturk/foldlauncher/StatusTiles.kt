@@ -886,20 +886,40 @@ class CleanFace(
     private var dismissedThisTouch = false
     private fun liveNotes(k: String) = NotifStore.byPkg[k.substringBefore('/')].orEmpty().filter { it.key !in dismissedKeys }
 
+    private var swipeLift = 0f
+
+    /**
+     * A notification only goes away after a long, deliberate swipe: sideways across the card, or up
+     * well past its top edge. The row follows the finger with some resistance and springs back on a
+     * short swipe, so drifting a little too far no longer dismisses (or closes) anything.
+     */
     private fun trackSwipe(x: Float, y: Float) {
         val d = resources.displayMetrics.density
-        val row = noteHits.firstOrNull { it.first.contains(x, y) }?.second
-        if (row == null || row !== swipeNote) { swipeNote = row; swipeX0 = x; swipeDx = 0f; return }
-        swipeDx = x - swipeX0
-        if (kotlin.math.abs(swipeDx) > 110 * d) {
-            dismissedKeys += row.key
-            BadgeService.dismiss(row.key)
-            dismissedThisTouch = true
-            swipeNote = null; swipeDx = 0f
-            performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
-            kickJelly(0.7f)
+        if (y < cardBox.top) {
+            // Above the card: keep the row you were on and lift it with the finger.
+            val row = swipeNote ?: return
+            val up = cardBox.top - y
+            swipeLift = -up * 0.55f
+            swipeDx *= 0.85f
+            if (up > 140 * d) dismissNote(row)
+            invalidate(); return
         }
+        swipeLift = 0f
+        val row = noteHits.firstOrNull { it.first.contains(x, y) }?.second
+        if (row == null || row !== swipeNote) { swipeNote = row; swipeX0 = x; swipeDx = 0f; invalidate(); return }
+        val raw = x - swipeX0
+        swipeDx = raw * 0.6f
+        if (kotlin.math.abs(raw) > 190 * d) dismissNote(row)
         invalidate()
+    }
+
+    private fun dismissNote(row: NotifStore.Note) {
+        dismissedKeys += row.key
+        BadgeService.dismiss(row.key)
+        dismissedThisTouch = true
+        swipeNote = null; swipeDx = 0f; swipeLift = 0f
+        performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
+        kickJelly(0.7f)
     }
 
     /**
@@ -1341,12 +1361,12 @@ class CleanFace(
         }
         notes.take(3).forEachIndexed { i, note ->
             if (y + 40 * d > box.bottom - pad * 0.6f) return@forEachIndexed
-            val sliding = record && note === swipeNote && swipeDx != 0f
+            val sliding = record && note === swipeNote && (swipeDx != 0f || swipeLift != 0f)
             val rowA = a
             if (sliding) {
-                c.save(); c.translate(swipeDx, 0f)
+                c.save(); c.translate(swipeDx, swipeLift)
             }
-            val a = if (sliding) (rowA * (1f - kotlin.math.abs(swipeDx) / (150 * d)).coerceIn(0.15f, 1f)).toInt() else rowA
+            val a = if (sliding) (rowA * (1f - (kotlin.math.abs(swipeDx) + kotlin.math.abs(swipeLift)) / (160 * d)).coerceIn(0.2f, 1f)).toInt() else rowA
             if (i > 0) { p.color = Color.WHITE; p.alpha = (a * 0.12f).toInt(); c.drawRect(box.left + pad, y - 7 * d, box.right - pad, y - 6 * d, p) }
             p.textAlign = Paint.Align.LEFT; p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 15 * d; p.color = Color.WHITE; p.alpha = a
             var t = note.title.ifBlank { label }
@@ -1467,14 +1487,14 @@ class CleanFace(
                     // Sliding up onto the card arms it: let go there to open the notification.
                     val over = open > 0.6f && e.y < notifBox.top - 6 * resources.displayMetrics.density &&
                         e.x > cardBox.left - 20 * resources.displayMetrics.density && e.x < cardBox.right + 20 * resources.displayMetrics.density &&
-                        e.y > cardBox.top - 30 * resources.displayMetrics.density
+                        e.y > cardBox.top - 170 * resources.displayMetrics.density
                     if (over != overCard) {
                         overCard = over
                         performHapticFeedback(if (over) android.view.HapticFeedbackConstants.GESTURE_START else android.view.HapticFeedbackConstants.CLOCK_TICK)
                         kickJelly(if (over) 1f else 0.5f)
                     }
                     overX = e.x; overY = e.y
-                    if (over) trackSwipe(e.x, e.y) else if (swipeNote != null) { swipeNote = null; swipeDx = 0f; invalidate() }
+                    if (over) trackSwipe(e.x, e.y) else if (swipeNote != null) { swipeNote = null; swipeDx = 0f; swipeLift = 0f; invalidate() }
                     if (!over && e.y > notifBox.top - 40 * resources.displayMetrics.density) followFinger(e.x)
                 }
                 return true
@@ -1485,8 +1505,13 @@ class CleanFace(
                 pressedApp = null
                 if (preview != null) {
                     // After dismissing one, letting go just closes the card instead of opening another.
-                    if (overCard && !dismissedThisTouch) openNotification(e.x, e.y)
-                    overCard = false; swipeNote = null; swipeDx = 0f; dismissedThisTouch = false
+                    if (overCard && !dismissedThisTouch) {
+                        // Let go above the card (but short of dismissing): open the row you lifted.
+                        val lifted = swipeNote
+                        if (e.y < cardBox.top && lifted != null) noteHits.firstOrNull { it.second === lifted }?.first?.let { r -> openNotification(r.centerX(), r.centerY()) }
+                        else openNotification(e.x, e.y)
+                    }
+                    overCard = false; swipeNote = null; swipeDx = 0f; swipeLift = 0f; dismissedThisTouch = false
                     closePreview(); return true
                 }
             }
@@ -1588,4 +1613,46 @@ internal fun jellyRect(r: RectF, rr: Float, top: JellyEdge?, bottom: JellyEdge?,
     p.quadTo(r.left - left * 2, r.centerY(), r.left, r.top + rr)
     p.close()
     return p
+}
+
+/** A small frosted-glass gear button (bottom-right of the clean screen) that opens the glass settings. */
+class GlassGear(ctx: Context, private val onTap: () -> Unit) : View(ctx) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val icon = ctx.getDrawable(R.drawable.ic_settings)?.mutate()
+
+    init {
+        isClickable = true
+        contentDescription = "Glass settings"
+        setOnClickListener { performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK); onTap() }
+    }
+
+    override fun setPressed(pressed: Boolean) {
+        super.setPressed(pressed)
+        animate().scaleX(if (pressed) 0.9f else 1f).scaleY(if (pressed) 0.9f else 1f).setDuration(if (pressed) 90 else 220).start()
+    }
+
+    override fun onDraw(c: Canvas) {
+        val d = resources.displayMetrics.density
+        val r = min(width, height) / 2f - 2 * d
+        val cx = width / 2f; val cy = height / 2f
+        val g = Prefs.sp(context).getInt("clean_glass", 50).coerceIn(0, 100)
+        val ta = if (g <= 50) 8 + g * 63 / 50 else 71 + (g - 50) * 164 / 50
+        p.setShadowLayer(10 * d, 0f, 3 * d, 0x40000000)
+        p.shader = LinearGradient(0f, cy - r, 0f, cy + r, (min(255, ta + 10) shl 24) or 0x161A26, (min(255, ta + 30) shl 24) or 0x0C0F18, Shader.TileMode.CLAMP)
+        c.drawCircle(cx, cy, r, p)
+        p.clearShadowLayer()
+        // Milky sheen across the top half, like frosted glass catching light.
+        p.shader = LinearGradient(0f, cy - r, 0f, cy, 0x40FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+        c.drawCircle(cx, cy, r, p)
+        p.shader = null
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d; p.color = 0x4DFFFFFF
+        c.drawCircle(cx, cy, r - 0.5f * d, p)
+        p.style = Paint.Style.FILL
+        val ic = r * 0.95f
+        icon?.let {
+            it.setTint(0xE6FFFFFF.toInt())
+            it.setBounds((cx - ic / 2).toInt(), (cy - ic / 2).toInt(), (cx + ic / 2).toInt(), (cy + ic / 2).toInt())
+            it.draw(c)
+        }
+    }
 }

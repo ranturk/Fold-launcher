@@ -16,12 +16,37 @@ class LockService : AccessibilityService() {
 
     /** Watches the volume buttons to show the liquid volume pill. Never swallows the press. */
     override fun onKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && Prefs.bool(this, "volume_pill", true) &&
-            (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
-            try { VolumeNudge.show(this, event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) } catch (_: Exception) {}
+        val code = event.keyCode
+        if (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN) return false
+        if (!Prefs.bool(this, "volume_pill", true)) return false
+        val am = getSystemService(android.media.AudioManager::class.java) ?: return false
+        // Calls and ringing keep Samsung's own behaviour (and its slider).
+        val busy = am.mode == android.media.AudioManager.MODE_IN_CALL || am.mode == android.media.AudioManager.MODE_IN_COMMUNICATION ||
+            am.mode == android.media.AudioManager.MODE_RINGTONE
+        if (busy) {
+            if (event.action == KeyEvent.ACTION_DOWN) try { VolumeNudge.show(this, code == KeyEvent.KEYCODE_VOLUME_UP) } catch (_: Exception) {}
+            return false
         }
-        return false
+        // Otherwise we change the volume ourselves with no system UI, so only our blob appears.
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val dir = if (code == KeyEvent.KEYCODE_VOLUME_UP) android.media.AudioManager.ADJUST_RAISE else android.media.AudioManager.ADJUST_LOWER
+            val before = streams.associateWith { am.getStreamVolume(it) }
+            try {
+                am.adjustSuggestedStreamVolume(dir, android.media.AudioManager.USE_DEFAULT_STREAM_TYPE, 0)
+            } catch (e: Exception) {
+                // e.g. Do Not Disturb rules: let the system handle this press.
+                return false
+            }
+            val changed = streams.firstOrNull { am.getStreamVolume(it) != before[it] }
+            if (changed != null) lastStream = changed
+            try { VolumeNudge.show(this, code == KeyEvent.KEYCODE_VOLUME_UP, lastStream) } catch (_: Exception) {}
+        }
+        return true
     }
+
+    private val streams = listOf(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.STREAM_RING,
+        android.media.AudioManager.STREAM_NOTIFICATION, android.media.AudioManager.STREAM_ALARM)
+    private var lastStream = -1
     override fun onInterrupt() {}
 
     override fun onUnbind(intent: Intent?): Boolean {

@@ -526,26 +526,52 @@ class BedsideClockActivity : Activity() {
         val id = o.optString("entity_id")
         val a = o.optJSONObject("attributes") ?: JSONObject()
         val step = if (a.optDouble("target_temp_step", 0.0) > 0) a.optDouble("target_temp_step") else 1.0
+        val state = o.optString("state")
+        val offline = state == "unavailable" || state == "unknown"
         var target = a.optDouble("temperature", Double.NaN)
+        // In Auto the thermostat has a low–high range instead of one target; − / + move both.
+        var lo = a.optDouble("target_temp_low", Double.NaN)
+        var hi = a.optDouble("target_temp_high", Double.NaN)
+        val ranged = target.isNaN() && !lo.isNaN() && !hi.isNaN()
         val c = card()
+        if (offline) c.alpha = 0.55f
         c.addView(TextView(this).apply { text = name(o); textSize = 15f; setTextColor(0xFFE9ECF1.toInt()); typeface = Typeface.DEFAULT_BOLD; maxLines = 1 })
         val cur = a.optDouble("current_temperature", Double.NaN)
+        val action = a.optString("hvac_action", "").replace('_', ' ')
         c.addView(TextView(this).apply {
-            text = (if (!cur.isNaN()) "Now ${cur.roundToInt()}°  ·  " else "") + o.optString("state").replaceFirstChar { it.uppercase() }
+            text = if (offline) "Can't reach the thermostat"
+                else (if (!cur.isNaN()) "Now ${cur.roundToInt()}°  ·  " else "") +
+                    state.replace('_', ' ').replaceFirstChar { it.uppercase() } + (if (action.isNotBlank() && action != state) " · $action" else "")
             textSize = 13f; setTextColor(SOFT)
         })
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val value = TextView(this).apply { textSize = 30f; setTextColor(0xFFFFC46B.toInt()); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER }
-        fun show() { value.text = if (target.isNaN()) "--" else "${if (step < 1) target else target.roundToInt().toDouble()}".removeSuffix(".0") + "°" }
-        fun btn(t: String, d: Double) = TextView(this).apply {
+        fun fmt(v: Double) = (if (step < 1) "%.1f".format(v) else "${v.roundToInt()}")
+        fun show() {
+            value.text = when {
+                ranged -> "${fmt(lo)}–${fmt(hi)}°"
+                !target.isNaN() -> "${fmt(target)}°"
+                !cur.isNaN() -> "${cur.roundToInt()}°"
+                else -> "--"
+            }
+            value.textSize = if (ranged) 24f else 30f
+        }
+        fun btn(t: String, dv: Double) = TextView(this).apply {
             text = t; textSize = 24f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
             background = GradientDrawable().apply { setColor(0x2EFFFFFF); shape = GradientDrawable.OVAL }
+            val usable = !offline && (ranged || !target.isNaN())
+            alpha = if (usable) 1f else 0.35f
             setOnClickListener {
-                if (target.isNaN()) return@setOnClickListener
-                target += d
+                if (!usable) {
+                    android.widget.Toast.makeText(this@BedsideClock, if (offline) "The thermostat is offline" else "Set a mode first (it's off)", android.widget.Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                if (ranged) { lo += dv; hi += dv } else target += dv
                 show()
+                it.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
                 main.removeCallbacksAndMessages("thermo")
-                main.postAtTime({ call("climate", "set_temperature", id, JSONObject().put("temperature", target)) }, "thermo", android.os.SystemClock.uptimeMillis() + 900)
+                val payload = if (ranged) JSONObject().put("target_temp_low", lo).put("target_temp_high", hi) else JSONObject().put("temperature", target)
+                main.postAtTime({ call("climate", "set_temperature", id, payload) }, "thermo", android.os.SystemClock.uptimeMillis() + 900)
             }
         }
         row.addView(btn("−", -step), LinearLayout.LayoutParams(dp(48), dp(48)))

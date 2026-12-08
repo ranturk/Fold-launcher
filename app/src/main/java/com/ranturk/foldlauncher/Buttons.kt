@@ -179,6 +179,7 @@ class MailCard(
         count.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(darker(0.55f)) }
         bottom.addView(count, LinearLayout.LayoutParams(dp(32), dp(32)))
         addView(bottom, LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(16), 0, dp(16), dp(14)) })
+        if (Prefs.bool(ctx, "widget_ring", true)) addView(NotifyRing(ctx, 28f, 3f) { mails().isNotEmpty() }, LayoutParams(-1, -1))
         setOnClickListener {
             performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
             val m = mails().getOrNull(idx)
@@ -208,13 +209,23 @@ class MailCard(
         val ctx = context
         val d = android.app.Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
-        d.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0x80000000.toInt()))
+        d.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0x00000000))
+        d.window?.setDimAmount(0f)
         d.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        val root = FrameLayout(ctx).apply { setOnClickListener { d.dismiss() } }
+        // The pop-up is this card's own colour, with its dark ink, so it reads as the widget opening up.
+        val bg = cardColor()
+        val ink = darker(0.4f)
+        val inkSoft = (ink and 0x00FFFFFF) or 0xB3000000.toInt()
+        val inkFaint = (ink and 0x00FFFFFF) or 0x1F000000
+        val scrim = View(ctx).apply { setBackgroundColor(0x73000000) }
+        lateinit var close: () -> Unit
+        val root = FrameLayout(ctx).apply { setOnClickListener { close() } }
+        root.addView(scrim, FrameLayout.LayoutParams(-1, -1))
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(18), dp(20), dp(16))
-            background = Ui.panel(ctx, 28)
+            background = GradientDrawable().apply { setColor(bg); cornerRadius = dp(28).toFloat() }
+            elevation = dp(16).toFloat()
             isClickable = true
         }
         // Header: app icon, app/account, time
@@ -222,36 +233,36 @@ class MailCard(
         head.addView(ImageView(ctx).apply { setImageDrawable(appKey?.let { repo.icon(it) }) }, LinearLayout.LayoutParams(dp(22), dp(22)))
         head.addView(TextView(ctx).apply {
             text = listOfNotNull(appKey?.let { repo.label(it) }, m.account.ifBlank { null }).joinToString("  ·  ")
-            textSize = 12.5f; setTextColor(Ui.MUTED); maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+            textSize = 12.5f; setTextColor(inkSoft); maxLines = 1; ellipsize = TextUtils.TruncateAt.END
             setPadding(dp(8), 0, dp(8), 0)
         }, LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(TextView(ctx).apply {
             text = android.text.format.DateUtils.getRelativeTimeSpanString(m.time, System.currentTimeMillis(), 60_000)
-            textSize = 12f; setTextColor(Ui.MUTED)
+            textSize = 12f; setTextColor(inkSoft)
         })
         card.addView(head)
         card.addView(TextView(ctx).apply {
-            text = m.sender; textSize = 18f; typeface = android.graphics.Typeface.DEFAULT_BOLD; setTextColor(Ui.TEXT)
+            text = m.sender; textSize = 18f; typeface = android.graphics.Typeface.DEFAULT_BOLD; setTextColor(ink)
             setPadding(0, dp(12), 0, 0)
         })
         card.addView(TextView(ctx).apply {
-            text = m.body.ifBlank { m.subject }; textSize = 14.5f; setTextColor(0xD9F2F4F7.toInt()); maxLines = 10
+            text = m.body.ifBlank { m.subject }; textSize = 14.5f; setTextColor((ink and 0x00FFFFFF) or 0xD9000000.toInt()); maxLines = 10
             ellipsize = TextUtils.TruncateAt.END; setLineSpacing(0f, 1.15f); setPadding(0, dp(6), 0, 0)
         })
         // Inline reply (hidden until Reply is tapped)
         val replyRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = GONE }
         val input = android.widget.EditText(ctx).apply {
-            hint = "Reply to ${m.sender}"; textSize = 15f; setTextColor(Ui.TEXT); setHintTextColor(0x66FFFFFF)
-            background = GradientDrawable().apply { setColor(0x1AFFFFFF); cornerRadius = dp(999).toFloat() }
+            hint = "Reply to ${m.sender}"; textSize = 15f; setTextColor(ink); setHintTextColor(inkSoft)
+            background = GradientDrawable().apply { setColor(inkFaint); cornerRadius = dp(999).toFloat() }
             setPadding(dp(16), dp(11), dp(16), dp(11)); maxLines = 4
         }
         replyRow.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
         replyRow.addView(ImageView(ctx).apply {
-            setImageResource(R.drawable.ic_send); setColorFilter(0xFF111111.toInt()); setPadding(dp(10), dp(10), dp(10), dp(10))
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
+            setImageResource(R.drawable.ic_send); setColorFilter(bg); setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ink) }
             setOnClickListener {
                 val t = input.text.toString().trim()
-                if (t.isNotEmpty() && m.reply != null) { sendReply(m.reply, t); d.dismiss() }
+                if (t.isNotEmpty() && m.reply != null) { sendReply(m.reply, t); close() }
             }
         }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
         card.addView(replyRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
@@ -259,8 +270,8 @@ class MailCard(
         val chips = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         fun chip(t: String, primary: Boolean = false, f: () -> Unit) = TextView(ctx).apply {
             text = t; textSize = 13.5f; typeface = android.graphics.Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
-            setTextColor(if (primary) 0xFF111111.toInt() else Ui.TEXT)
-            background = GradientDrawable().apply { setColor(if (primary) Color.WHITE else 0x1FFFFFFF); cornerRadius = dp(999).toFloat() }
+            setTextColor(if (primary) bg else ink)
+            background = GradientDrawable().apply { setColor(if (primary) ink else inkFaint); cornerRadius = dp(999).toFloat() }
             setPadding(dp(14), dp(10), dp(14), dp(10))
             setOnClickListener { f() }
         }
@@ -269,19 +280,19 @@ class MailCard(
             ctx.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.showSoftInput(input, 0)
         })
         m.actions.filter { it.remoteInputs.isNullOrEmpty() && !it.title.isNullOrBlank() }.take(2).forEach { a ->
-            chips.addView(chip(a.title.toString()) { sendPending(ctx, a.actionIntent); d.dismiss() },
+            chips.addView(chip(a.title.toString()) { sendPending(ctx, a.actionIntent); close() },
                 LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         }
         chips.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
         chips.addView(chip("Open", true) {
-            d.dismiss()
+            close()
             // The exact email first; then this card's web inbox; then the app.
             if (m.intent == null || !sendPending(ctx, m.intent)) { if (webUrl != null) openWeb() else appKey?.let { repo.launch(it, this) } }
         })
         card.addView(android.widget.HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false; addView(chips) },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
         card.addView(TextView(ctx).apply {
-            text = "Slide sideways to dismiss"; textSize = 11.5f; setTextColor(0x66FFFFFF); gravity = Gravity.CENTER
+            text = "Slide sideways to dismiss"; textSize = 11.5f; setTextColor((ink and 0x00FFFFFF) or 0x80000000.toInt()); gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, 0)
         })
         // Swipe the card away to dismiss the email notification.
@@ -308,13 +319,58 @@ class MailCard(
                 else -> false
             }
         }
-        val w = kotlin.math.min(ctx.resources.displayMetrics.widthPixels - dp(24), dp(480))
-        root.addView(card, FrameLayout.LayoutParams(w, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(24) })
+        // Grow out of the widget: start at the widget's exact size and spot, swell to full size with a
+        // soft overshoot like a drop of liquid, and shrink back into the widget when closed.
+        val dm = ctx.resources.displayMetrics
+        val src = IntArray(2).also { getLocationOnScreen(it) }
+        val srcW = width.coerceAtLeast(1); val srcH = height.coerceAtLeast(1)
+        val w = kotlin.math.max(srcW, kotlin.math.min(dm.widthPixels - dp(24), dp(480))).coerceAtMost(dm.widthPixels - dp(16))
+        root.addView(card, FrameLayout.LayoutParams(w, -2))
         d.setContentView(root)
-        card.translationY = dp(60).toFloat(); card.alpha = 0f
+        card.visibility = INVISIBLE
+        var closing = false
+        fun place(): FloatArray {
+            val rootLoc = IntArray(2).also { root.getLocationOnScreen(it) }
+            val ch = card.height.toFloat()
+            val cx = (src[0] + srcW / 2f - w / 2f).coerceIn(dp(8).toFloat(), (root.width - w - dp(8)).toFloat()) - rootLoc[0]
+            val cy = (src[1] + srcH / 2f - ch / 2f).coerceIn(dp(32).toFloat(), (root.height - ch - dp(24)).coerceAtLeast(dp(32).toFloat())) - rootLoc[1]
+            // Where the widget is, expressed as scale + offset of the full card.
+            val sx = srcW / w.toFloat(); val sy = srcH / ch.coerceAtLeast(1f)
+            val ox = src[0] - rootLoc[0] - cx - (w - srcW) / 2f
+            val oy = src[1] - rootLoc[1] - cy - (ch - srcH) / 2f
+            return floatArrayOf(cx, cy, sx, sy, ox, oy)
+        }
+        close = close@{
+            if (closing) return@close
+            closing = true
+            if (card.width == 0) { d.dismiss(); return@close }
+            val g = place()
+            scrim.animate().alpha(0f).setDuration(240).start()
+            card.animate().scaleX(g[2]).scaleY(g[3]).translationX(g[4]).translationY(g[5]).alpha(0.4f)
+                .setDuration(260).setInterpolator(PathInterpolator(0.4f, 0f, 0.6f, 1f)).withEndAction { d.dismiss() }.start()
+        }
+        d.setOnKeyListener { _, code, e ->
+            if (code == android.view.KeyEvent.KEYCODE_BACK && e.action == android.view.KeyEvent.ACTION_UP) { close(); true } else false
+        }
         d.show()
-        card.animate().translationY(0f).alpha(1f).setDuration(260).setInterpolator(PathInterpolator(0.2f, 0f, 0f, 1f)).start()
+        card.post {
+            val g = place()
+            (card.layoutParams as FrameLayout.LayoutParams).apply { leftMargin = g[0].toInt(); topMargin = g[1].toInt() }
+            card.requestLayout()
+            card.pivotX = w / 2f; card.pivotY = card.height / 2f
+            card.scaleX = g[2]; card.scaleY = g[3]; card.translationX = g[4]; card.translationY = g[5]
+            card.visibility = VISIBLE
+            scrim.alpha = 0f; scrim.animate().alpha(1f).setDuration(260).start()
+            card.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f)
+                .setDuration(420).setInterpolator(android.view.animation.OvershootInterpolator(1.15f)).start()
+        }
     }
+
+    private fun cardColor(): Int = fixedBg ?: Color.rgb(
+        (Color.red(base) + (255 - Color.red(base)) * 0.62f).toInt(),
+        (Color.green(base) + (255 - Color.green(base)) * 0.62f).toInt(),
+        (Color.blue(base) + (255 - Color.blue(base)) * 0.62f).toInt(),
+    )
 
     private fun sendReply(a: android.app.Notification.Action, text: String) {
         try {

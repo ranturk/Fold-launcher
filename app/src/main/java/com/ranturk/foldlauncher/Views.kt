@@ -55,6 +55,73 @@ class IconView(ctx: Context, showLabel: Boolean, iconSize: Int) : LinearLayout(c
         contentDescription = text
     }
 
+    // ---- Big app tiles show who just messaged: the glyph floats up and the sender's name fades in.
+    private var senderPkg: String? = null
+    private var senderName: String? = null
+    private var senderText: String? = null
+    private var senderT = 0f
+    private var senderAnim: android.animation.ValueAnimator? = null
+    private val namePaint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE; textAlign = Paint.Align.CENTER; typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
+    private val senderListener: () -> Unit = { post { updateSender() } }
+
+    /** Follow [pkg]'s newest notification; only shows when the tile is big (about Home Assistant tile size). */
+    fun showSenders(pkg: String) {
+        senderPkg = pkg
+        if (isAttachedToWindow) updateSender()
+    }
+
+    private fun bigEnough() = bubble && min(width, height) >= dp(110)
+
+    private fun updateSender() {
+        val pkg = senderPkg ?: return
+        val n = NotifStore.byPkg[pkg]?.firstOrNull()
+        val name = n?.title?.trim()?.ifBlank { null }
+        val target = if (name != null && bigEnough()) 1f else 0f
+        if (n != null && name != null) { senderName = name; senderText = n.text.trim().replace('\n', ' ') }
+        if (target == senderT && senderAnim?.isRunning != true) { invalidate(); return }
+        senderAnim?.cancel()
+        senderAnim = android.animation.ValueAnimator.ofFloat(senderT, target).apply {
+            duration = 520
+            interpolator = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+            addUpdateListener {
+                senderT = it.animatedValue as Float
+                image.scaleX = 1f - 0.42f * senderT; image.scaleY = image.scaleX
+                image.translationY = -height * 0.17f * senderT
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (senderPkg != null) { Badges.addListener(senderListener); post { updateSender() } }
+    }
+
+    override fun onDetachedFromWindow() {
+        Badges.removeListener(senderListener)
+        super.onDetachedFromWindow()
+    }
+
+    private fun drawSender(c: Canvas) {
+        if (senderT <= 0.01f) return
+        val name = senderName ?: return
+        val w = width.toFloat(); val h = height.toFloat()
+        val a = (255 * senderT).toInt()
+        namePaint.textSize = min(h * 0.11f, dp(22).toFloat())
+        namePaint.alpha = a
+        val nameLine = TextUtils.ellipsize(name, namePaint, w * 0.78f, TextUtils.TruncateAt.END).toString()
+        val rise = (1f - senderT) * dp(10)
+        c.drawText(nameLine, w / 2, h * 0.70f + rise, namePaint)
+        val text = senderText
+        if (!text.isNullOrBlank()) {
+            val tp = android.text.TextPaint(namePaint).apply { typeface = android.graphics.Typeface.DEFAULT; textSize = namePaint.textSize * 0.68f; alpha = (a * 0.8f).toInt() }
+            c.drawText(TextUtils.ellipsize(text, tp, w * 0.64f, TextUtils.TruncateAt.END).toString(), w / 2, h * 0.70f + namePaint.textSize * 1.05f + rise, tp)
+        }
+    }
+
     private var bubble = false
     private var glyph = false
 
@@ -73,6 +140,7 @@ class IconView(ctx: Context, showLabel: Boolean, iconSize: Int) : LinearLayout(c
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         super.onSizeChanged(w, h, ow, oh)
+        if (senderPkg != null) post { updateSender() }
         if (!bubble) return
         val s = ((min(w, h) - dp(6)) * if (glyph) 0.95f else 0.62f).toInt()
         val lp = image.layoutParams
@@ -129,6 +197,7 @@ class IconView(ctx: Context, showLabel: Boolean, iconSize: Int) : LinearLayout(c
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
+        drawSender(canvas)
         if (badge <= 0 || image.width == 0 || !Badges.enabled) return
         if (bubble) {
             // Big app tiles: tucked inside the rounded corner, like the widget cards.

@@ -617,6 +617,8 @@ class HaTile(ctx: Context, private val entityId: String, private val name: Strin
     }
 
     private fun act() {
+        // A thermostat needs more than a toggle: open the Home panel with its − / + controls.
+        if (domain == "climate") { HomeDashboard.show(context); return }
         val (svcDomain, svc) = when (domain) {
             "light", "switch", "fan", "input_boolean", "cover" -> domain to "toggle"
             "media_player" -> domain to "media_play_pause"

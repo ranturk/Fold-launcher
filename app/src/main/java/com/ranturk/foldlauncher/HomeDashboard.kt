@@ -41,6 +41,9 @@ class HaHomeTile(ctx: Context, private val live: Boolean = false) : View(ctx) {
     private var locked: Boolean? = null
     private var tempNow: Double = Double.NaN
     private var tempSet: Double = Double.NaN
+    private var tempLo: Double = Double.NaN
+    private var tempHi: Double = Double.NaN
+    private var climateOffline = false
     private var hvac: String = ""
     private val bulb = ctx.getDrawable(R.drawable.ic_bulb)?.mutate()
     private val lockIcon = ctx.getDrawable(R.drawable.ic_lock)?.mutate()
@@ -85,6 +88,9 @@ class HaHomeTile(ctx: Context, private val live: Boolean = false) : View(ctx) {
                 val a = climate?.optJSONObject("attributes")
                 tempNow = a?.optDouble("current_temperature", Double.NaN) ?: Double.NaN
                 tempSet = a?.optDouble("temperature", Double.NaN) ?: Double.NaN
+                tempLo = a?.optDouble("target_temp_low", Double.NaN) ?: Double.NaN
+                tempHi = a?.optDouble("target_temp_high", Double.NaN) ?: Double.NaN
+                climateOffline = climate != null && climate.optString("state") in setOf("unavailable", "unknown")
                 hvac = a?.optString("hvac_action", climate.optString("state")) ?: ""
                 invalidate()
             }
@@ -165,7 +171,14 @@ class HaHomeTile(ctx: Context, private val live: Boolean = false) : View(ctx) {
                 hvac.contains("cool") -> 0xFF7CC4FF.toInt() to 0xFF2F80ED.toInt()
                 else -> 0xFFF7F8FA.toInt() to 0xFFDDE2E8.toInt()
             }, thermo to (if (tempNow.isNaN()) null else "${tempNow.roundToInt()}°"),
-                if (hvac.contains("heat")) "Heating" else if (hvac.contains("cool")) "Cooling" else if (!tempSet.isNaN()) "Set ${tempSet.roundToInt()}°" else "Climate"),
+                when {
+                    climateOffline -> "Offline"
+                    hvac.contains("heat") -> "Heating"
+                    hvac.contains("cool") -> "Cooling"
+                    !tempSet.isNaN() -> "Set ${tempSet.roundToInt()}°"
+                    !tempLo.isNaN() && !tempHi.isNaN() -> "${tempLo.roundToInt()}–${tempHi.roundToInt()}°"
+                    else -> "Climate"
+                }),
             "bed" to Triple(0xFF7B6CF6.toInt() to 0xFF3B2F9E.toInt(), moon to null, "Bedtime"),
         )
         tiles.forEachIndexed { i, (key, t) ->
