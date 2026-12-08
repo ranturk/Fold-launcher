@@ -132,6 +132,11 @@ class SettingsFragment : PreferenceFragmentCompat() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
             requireActivity().finish()
         }
+        click("widget_alpha_sheet") {
+            startActivity(Intent(requireContext(), LauncherActivity::class.java).putExtra("widget_alpha_sheet", true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            requireActivity().finish()
+        }
         click("phone_care") { startActivity(Intent(requireContext(), PhoneCareActivity::class.java)) }
         click("badge_access") {
             val cn = ComponentName(requireContext(), BadgeService::class.java)

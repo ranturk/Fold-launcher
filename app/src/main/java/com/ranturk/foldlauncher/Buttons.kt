@@ -145,7 +145,7 @@ class MailCard(
 
     private var lastCount = -1
 
-    private fun mails() = MailStore.mails.filter { it.pkg == pkg && (account.isNullOrBlank() || it.account.contains(account, true)) }.take(5)
+    private fun mails() = MailStore.mails.filter { it.pkg == pkg && (account.isNullOrBlank() || it.account.contains(account, true)) }
 
     private fun page() = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL

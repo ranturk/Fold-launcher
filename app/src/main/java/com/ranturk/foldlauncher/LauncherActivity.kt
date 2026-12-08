@@ -250,6 +250,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
         if (startClean()) root.postDelayed({ if (!cleaned && startClean()) setCleaned(true) }, 450)
         if (intent?.getBooleanExtra("glass_sheet", false) == true) root.postDelayed({ openGlassSheet() }, 700)
+        if (intent?.getBooleanExtra("widget_alpha_sheet", false) == true) root.postDelayed({ openWidgetAlphaSheet(null) }, 700)
     }
 
     private fun startClean() = Prefs.bool(this, "clean_default", true)
@@ -308,6 +309,83 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             addView(TextView(this@LauncherActivity).apply {
                 text = "Reset"; textSize = 14f; setTextColor(0xB3FFFFFF.toInt()); setPadding(dp(14), dp(10), dp(14), dp(10))
                 setOnClickListener { sp.edit().putInt("clean_glass", 50).putInt("preview_frost", 50).apply(); closeGlassSheet(); root.postDelayed({ openGlassSheet() }, 230) }
+            })
+            addView(TextView(this@LauncherActivity).apply {
+                text = "Done"; textSize = 14f; setTextColor(Color.WHITE); typeface = android.graphics.Typeface.DEFAULT_BOLD; setPadding(dp(14), dp(10), dp(4), dp(10))
+                setOnClickListener { closeGlassSheet() }
+            })
+        })
+        val wrap = FrameLayout(this).apply { setOnClickListener { closeGlassSheet() } }
+        wrap.addView(card, FrameLayout.LayoutParams(kotlin.math.min(root.width - dp(32), dp(520)), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(28) })
+        root.addView(wrap, FrameLayout.LayoutParams(MATCH, MATCH))
+        wrap.alpha = 0f; wrap.translationY = dp(40).toFloat()
+        wrap.animate().alpha(1f).translationY(0f).setDuration(260).start()
+        glassSheet = wrap
+    }
+
+    // ---------------------------------------------------------------- widget transparency, adjusted live
+    private fun widgetAlpha(item: Item): Float {
+        val sp = Prefs.sp(this)
+        val own = sp.getInt("widget_alpha_${item.widgetId}", -1)
+        return (if (own >= 0) own else sp.getInt("widget_alpha", 100)).coerceIn(15, 100) / 100f
+    }
+
+    /** The widget's glass card when it has one (so the card fades too), otherwise the widget itself. */
+    private fun alphaTarget(w: View): View {
+        val p = w.parent as? View
+        return if (p != null && p !is CellLayout && p.parent != null && p.parent !is CellLayout) p else w
+    }
+
+    private fun applyWidgetAlpha() {
+        itemViews.keys.toList().filter { it.type == Item.WIDGET }.forEach { item ->
+            widgets.viewFor(item.widgetId)?.let { alphaTarget(it).alpha = widgetAlpha(item) }
+        }
+    }
+
+    /** Sliders for widget see-through-ness: all widgets, and (from a widget's menu) that one widget. */
+    private fun openWidgetAlphaSheet(item: Item?) {
+        if (glassSheet != null) return
+        val sp = Prefs.sp(this)
+        val ownKey = item?.let { "widget_alpha_${it.widgetId}" }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Ui.panel(this@LauncherActivity, 26)
+            setPadding(dp(22), dp(18), dp(22), dp(14))
+            isClickable = true
+        }
+        card.addView(TextView(this).apply { text = "Widget transparency"; textSize = 19f; setTextColor(Color.WHITE); typeface = android.graphics.Typeface.DEFAULT_BOLD })
+        val bars = ArrayList<android.widget.SeekBar>()
+        fun slider(label: String, hint: String, key: String, start: Int) {
+            card.addView(TextView(this).apply { text = label; textSize = 14f; setTextColor(0xE6FFFFFF.toInt()); setPadding(0, dp(14), 0, 0) })
+            card.addView(TextView(this).apply { text = hint; textSize = 12f; setTextColor(0x8CFFFFFF.toInt()) })
+            card.addView(android.widget.SeekBar(this).apply {
+                min = 15; max = 100; progress = start
+                progressTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+                thumbTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+                setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
+                        if (!fromUser) return
+                        sp.edit().putInt(key, p).apply(); applyWidgetAlpha()
+                    }
+                    override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
+                    override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {}
+                })
+                bars += this
+            }, LinearLayout.LayoutParams(MATCH, dp(40)))
+        }
+        if (ownKey != null) slider("This widget", "Overrides the setting for all widgets", ownKey,
+            sp.getInt(ownKey, -1).takeIf { it >= 0 } ?: sp.getInt("widget_alpha", 100))
+        slider("All widgets", "Solid on the right, see-through on the left", "widget_alpha", sp.getInt("widget_alpha", 100))
+        card.addView(LinearLayout(this).apply {
+            gravity = Gravity.END
+            addView(TextView(this@LauncherActivity).apply {
+                text = if (ownKey != null) "Match all widgets" else "Reset"
+                textSize = 14f; setTextColor(0xB3FFFFFF.toInt()); setPadding(dp(14), dp(10), dp(14), dp(10))
+                setOnClickListener {
+                    if (ownKey != null) { sp.edit().remove(ownKey).apply(); bars.firstOrNull()?.progress = sp.getInt("widget_alpha", 100) }
+                    else { sp.edit().putInt("widget_alpha", 100).apply(); bars.forEach { it.progress = 100 } }
+                    applyWidgetAlpha()
+                }
             })
             addView(TextView(this@LauncherActivity).apply {
                 text = "Done"; textSize = 14f; setTextColor(Color.WHITE); typeface = android.graphics.Typeface.DEFAULT_BOLD; setPadding(dp(14), dp(10), dp(4), dp(10))
@@ -387,6 +465,12 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         cancelTransient()
+        if (intent.getBooleanExtra("widget_alpha_sheet", false)) {
+            if (panel.isOpen()) panel.close()
+            if (cleaned) setCleaned(false)
+            root.postDelayed({ openWidgetAlphaSheet(null) }, 350)
+            return
+        }
         if (intent.getBooleanExtra("glass_sheet", false)) {
             if (panel.isOpen()) panel.close()
             if (pager.currentItem != 1) pager.setCurrentItem(1, false)
@@ -394,8 +478,6 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             return
         }
         if (panel.isOpen()) panel.close() else if (pager.currentItem != 1) pager.setCurrentItem(1, true)
-        // Coming home from an app lands on the clean screen; pressing Home while already here doesn't.
-        if (!resumedNow && startClean() && !cleaned) root.post { setCleaned(true) }
     }
 
     @Deprecated("Deprecated in Java")
@@ -851,6 +933,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         for (item in page) {
             val v = viewForItem(item, Source.HOME, index) ?: continue
             val cell = if (item.type in Item.CARDS) cardFor(item, v) else v
+            if (item.type == Item.WIDGET) alphaTarget(v).alpha = widgetAlpha(item)
             itemViews[item] = cell
             cl.addCell(cell, item.x, item.y, item.w, item.h)
             // Rebuilt while the screen is cleared (e.g. after unlocking): stay hidden.
@@ -1057,6 +1140,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         for (item in feed) {
             val v = viewForItem(item, Source.HOME, pos) ?: continue
             val cell = if (item.type in Item.CARDS) cardFor(item, v) else v
+            if (item.type == Item.WIDGET) alphaTarget(v).alpha = widgetAlpha(item)
             itemViews[item] = cell
             cl.addCell(cell, item.x, item.y, item.w, item.h)
         }
@@ -2289,6 +2373,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                             when {
                                 sel.type == Item.WIDGET -> menu("Widget", listOf(
                                     opt("Card style…") { styleMenu(sel) },
+                                    opt("Transparency…") { root.postDelayed({ openWidgetAlphaSheet(sel) }, 200) },
                                     opt("When tapped, open…") {
                                         menu("When tapped", listOf(
                                             opt("The widget's own action") { sel.title = null; saveAndRefresh() },
@@ -3171,6 +3256,12 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
         if (out && !cleaned) setCleaned(true) else if (!out && cleaned) setCleaned(false)
     }
 
+    /** Two fingers tapped anywhere (even on a widget) switches between the clean screen and the widgets. */
+    override fun onTwoFingerTap() {
+        if (resizeFrame != null || drag != null || panel.isOpen() || glassSheet != null) return
+        setCleaned(!cleaned)
+    }
+
     private var cleanFace: CleanFace? = null
 
     /** Big clock, date and weather on almost-clear glass, shown while the widgets are away. */
@@ -3182,7 +3273,9 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 onCalendar = { appMatching("calendar")?.let { k -> repo.launch(k, root) } },
                 onDouble = { setCleaned(false) })
             f.backdrop = bg
-            root.addView(f, FrameLayout.LayoutParams(MATCH, MATCH).apply { topMargin = topInset + (root.height * 0.06f).toInt() })
+            // Below the drawer panel, so the drawer always covers it cleanly.
+            root.addView(f, root.indexOfChild(panel).coerceAtLeast(0), FrameLayout.LayoutParams(MATCH, MATCH).apply { topMargin = topInset + (root.height * 0.06f).toInt() })
+            f.onGlassSettings = { openGlassSheet() }
             f.alpha = 0f; f.translationY = dp(40).toFloat(); f.scaleX = 0.96f; f.scaleY = 0.96f
             f.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setStartDelay(260).setDuration(600)
                 .setInterpolator(android.view.animation.DecelerateInterpolator(1.8f)).start()
@@ -3651,6 +3744,13 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     override fun onPanelMoved(t: Float, trayOffset: Float, h: Float) {
         // The dock rides up with the sheet, revealing the tray underneath it.
         val openness = if (h > 0f) (1f - t / h).coerceIn(0f, 1f) else 0f
+        // The clean screen sits under the drawer and fades out as the drawer comes up.
+        cleanFace?.let { f ->
+            if (openness > 0.001f || f.visibility == View.INVISIBLE) {
+                f.alpha = (1f - openness * 2.2f).coerceIn(0f, 1f)
+                f.visibility = if (f.alpha <= 0.01f) View.INVISIBLE else View.VISIBLE
+            }
+        }
         if (dockSide == "none") return
         if (sideDock) {
             // Side dock stays put and fades only while the drawer sheet is actually coming up.

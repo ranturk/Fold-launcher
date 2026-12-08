@@ -262,33 +262,10 @@ object HomeDashboard {
         lateinit var sheetRef: View
         val zone = ctx.dp(90).toFloat()
         // Swipe up from the bottom edge to close: the sheet follows the finger, then flies away or springs back.
-        val root = object : FrameLayout(ctx) {
-            var startY = -1f; var dragging = false
-            fun nearBottom(y: Float) = y > height - zone || (sheetRef.bottom > 0 && y > sheetRef.bottom - zone)
-            override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
-                when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> { startY = if (nearBottom(e.y)) e.y else -1f; dragging = false }
-                    MotionEvent.ACTION_MOVE -> if (startY >= 0 && startY - e.y > ctx.dp(14)) { dragging = true; return true }
-                }
-                return false
-            }
-            override fun onTouchEvent(e: MotionEvent): Boolean {
-                if (!dragging) return super.onTouchEvent(e)
-                val dy = (e.y - startY).coerceAtMost(0f)
-                when (e.actionMasked) {
-                    MotionEvent.ACTION_MOVE -> { sheetRef.translationY = dy; sheetRef.alpha = 1f + dy / (height * 1.4f) }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        dragging = false
-                        if (-dy > ctx.dp(110)) {
-                            sheetRef.animate().translationY(-height.toFloat()).alpha(0f).setDuration(260)
-                                .setInterpolator(PathInterpolator(0.4f, 0f, 1f, 1f)).withEndAction { d.dismiss() }.start()
-                        } else {
-                            sheetRef.animate().translationY(0f).alpha(1f).setDuration(320).setInterpolator(android.view.animation.OvershootInterpolator(1.2f)).start()
-                        }
-                    }
-                }
-                return true
-            }
+        val root = SwipeUpFrame(ctx).apply {
+            inZone = { y -> y > height - zone || (sheetRef.bottom > 0 && y > sheetRef.bottom - zone && y < sheetRef.bottom + zone) }
+            mover = { sheetRef }
+            onClosed = { d.dismiss() }
         }
         val sheet = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL

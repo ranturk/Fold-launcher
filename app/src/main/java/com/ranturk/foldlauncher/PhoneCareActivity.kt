@@ -5,13 +5,11 @@ import android.app.AppOpsManager
 import android.app.usage.StorageStatsManager
 import android.app.usage.UsageStatsManager
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -31,8 +29,7 @@ import java.util.Calendar
 
 /**
  * Phone care: screen time per app, apps working in the background, apps not opened in 30 days
- * (with uninstall), and a shortcut to Samsung's own battery usage screen. Android doesn't let
- * apps read per-app battery use, so screen and background time stand in for it.
+ * (with uninstall).
  */
 class PhoneCareActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
@@ -131,27 +128,10 @@ class PhoneCareActivity : Activity() {
         try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))) } catch (_: Exception) {}
     }
 
-    private fun openBattery() {
-        val tries = listOf(Intent(Intent.ACTION_POWER_USAGE_SUMMARY), Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS), Intent(Settings.ACTION_SETTINGS))
-        for (i in tries) { try { startActivity(i); return } catch (_: Exception) {} }
-    }
-
     // ------------------------------------------------------------------ screen
     private fun render() {
         body.removeAllViews()
         title("Phone care", "What's using your time, what runs in the background, and apps you could remove.")
-
-        // Battery
-        val b = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val lvl = b?.let { it.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) * 100 / it.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1) } ?: -1
-        val temp = (b?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
-        val bc = card()
-        heading(bc, if (lvl >= 0) "Battery $lvl%" else "Battery", if (temp > 0) "Temperature ${(temp * 9 / 5 + 32).toInt()}°F" else null)
-        bc.addView(TextView(this).apply {
-            text = "Android doesn't let apps see how much battery each app uses. Samsung's battery screen does, and the lists below show which apps are on screen or busy in the background most."
-            textSize = 13.5f; setTextColor(0xB3FFFFFF.toInt()); setPadding(0, dp(4), 0, 0)
-        })
-        button(bc, "Open Samsung battery usage") { openBattery() }
 
         if (!hasUsage()) {
             val pc = card()
@@ -229,7 +209,7 @@ class PhoneCareActivity : Activity() {
 
         // Background
         val bgc = card()
-        heading(bgc, "Busy in the background", "This week, apps that kept running while you weren't using them. These are the likeliest battery drains.")
+        heading(bgc, "Busy in the background", "This week, apps that kept running while you weren't using them.")
         if (d.background.isEmpty()) bgc.addView(TextView(this).apply { text = "Nothing stands out."; textSize = 14f; setTextColor(0xB3FFFFFF.toInt()); setPadding(0, dp(6), 0, 0) })
         val bmax = d.background.maxOfOrNull { it.ms } ?: 0L
         d.background.forEach { timeRow(bgc, it, bmax, 0xFFF2B35B.toInt()) }

@@ -23,6 +23,7 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
         fun handoff(): View? = null
         /** Two fingers swiped up or down anywhere. */
         fun onPinch(out: Boolean) {}
+        fun onTwoFingerTap() {}
         fun onItemDrag(action: Int, x: Float, y: Float)
         fun onQuickTap(x: Float, y: Float)
     }
@@ -82,11 +83,39 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
         lastY = ev.y
         // Two-finger swipe (clear the screen / bring widgets back).
         when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> multi = false
+            MotionEvent.ACTION_DOWN -> { multi = false; swallow = false; twoTap = false }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 multi = true
                 abortSwipe()
-                if (ev.pointerCount == 2) { twoActive = true; twoY = span(ev) }
+                if (ev.pointerCount == 2) {
+                    twoActive = true; twoY = span(ev)
+                    // A second finger means this is ours (two-finger tap or pinch): take the touch
+                    // away from the widget underneath before it can register a press.
+                    if (callback?.isItemDragging() != true && callback?.handoff() == null) {
+                        twoTap = ev.eventTime - ev.downTime < 260
+                        twoTapAt = ev.eventTime
+                        twoSpan0 = twoY
+                        if (!swallow) {
+                            removeCallbacks(lpRun)
+                            val cancel = MotionEvent.obtain(ev)
+                            cancel.action = MotionEvent.ACTION_CANCEL
+                            cancelling = true
+                            super.dispatchTouchEvent(cancel)
+                            cancelling = false
+                            cancel.recycle()
+                            swallow = true
+                        }
+                    }
+                } else twoTap = false
+            }
+            MotionEvent.ACTION_POINTER_UP -> if (twoTap) {
+                twoTap = false
+                val d = resources.displayMetrics.density
+                if (ev.eventTime - twoTapAt < 320 && abs(span(ev) - twoSpan0) < 28 * d) {
+                    twoActive = false
+                    performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+                    callback?.onTwoFingerTap()
+                }
             }
             MotionEvent.ACTION_MOVE -> if (twoActive && ev.pointerCount >= 2) {
                 // Pinch: fingers spreading apart (out) or coming together (in).
@@ -106,6 +135,12 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> twoActive = false
+        }
+        if (swallow) {
+            if (twoTap && ev.actionMasked == MotionEvent.ACTION_MOVE && ev.pointerCount >= 2 &&
+                abs(span(ev) - twoSpan0) > 28 * resources.displayMetrics.density) twoTap = false
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) { swallow = false; twoTap = false }
+            return true
         }
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -167,6 +202,10 @@ class GestureFrame(ctx: Context) : FrameLayout(ctx) {
     private var vt: VelocityTracker? = null
 
     private var cancelling = false
+    private var swallow = false
+    private var twoTap = false
+    private var twoTapAt = 0L
+    private var twoSpan0 = 0f
     /** Set once a second finger lands; single-finger swipes (drawer / notifications) stay off until all fingers lift. */
     private var multi = false
 

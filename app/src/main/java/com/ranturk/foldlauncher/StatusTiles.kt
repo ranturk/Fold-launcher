@@ -78,8 +78,12 @@ abstract class StatusTile(ctx: Context, private val iconRes: Int, private val ti
         if (h > w * 1.15f) drawTall(c, w, h, d, on) else drawWide(c, w, h, d, on)
     }
 
+    /** Lets a tile draw something around its icon (Wi‑Fi's radar ripple). */
+    protected open fun drawBehindIcon(c: Canvas, cx: Float, cy: Float, ib: Float) {}
+
     private fun drawIcon(c: Canvas, cx: Float, cy: Float, ib: Float, on: Boolean) {
         val d = resources.displayMetrics.density
+        drawBehindIcon(c, cx, cy, ib)
         if (on) {
             p.setShadowLayer(8 * d, 0f, 3 * d, 0x33000000)
             p.color = Color.WHITE
@@ -218,7 +222,59 @@ class WifiTile(ctx: Context) : StatusTile(ctx, R.drawable.ic_wifi, "Wi‑Fi") {
     override fun status() = when {
         active() -> ssid ?: if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) "Connected · allow location to see the name" else "Connected"
         wm?.isWifiEnabled == false -> "Off"
-        else -> "Not connected"
+        nearby.isNotEmpty() -> nearby.joinToString(" · ")
+        else -> "Looking for networks…"
+    }
+    override fun corner() = if (!active() && nearby.isNotEmpty()) "${nearby.size}" else null
+
+    // ---- Not connected: nearby networks and a soft radar ripple around the icon.
+    private var nearby = listOf<String>()
+    private val scanReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) { readScan() }
+    }
+
+    @Suppress("MissingPermission")
+    private fun readScan() {
+        if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
+        val list = try { wm?.scanResults.orEmpty() } catch (e: Exception) { emptyList() }
+        val names = list.sortedByDescending { it.level }
+            .mapNotNull { r -> (if (android.os.Build.VERSION.SDK_INT >= 33) r.wifiSsid?.toString() else @Suppress("DEPRECATION") r.SSID)
+                ?.trim('"')?.takeIf { it.isNotBlank() && !it.startsWith("<") } }
+            .distinct().take(4)
+        main.post { if (names != nearby) { nearby = names; invalidate() } }
+    }
+
+    private val radar = object : Runnable {
+        override fun run() {
+            if (!isAttachedToWindow) return
+            if (!active() && wm?.isWifiEnabled != false) { invalidate(); main.postDelayed(this, 33) } else main.postDelayed(this, 1500)
+        }
+    }
+
+    private var lastScan = 0L
+    private val rescan = object : Runnable {
+        override fun run() {
+            if (!isAttachedToWindow) return
+            if (!active() && wm?.isWifiEnabled != false && System.currentTimeMillis() - lastScan > 30_000) {
+                lastScan = System.currentTimeMillis()
+                @Suppress("DEPRECATION") try { wm?.startScan() } catch (_: Exception) {}
+                readScan()
+            }
+            main.postDelayed(this, 15_000)
+        }
+    }
+
+    override fun drawBehindIcon(c: Canvas, cx: Float, cy: Float, ib: Float) {
+        if (active() || wm?.isWifiEnabled == false) return
+        val t = (android.os.SystemClock.uptimeMillis() % 2400L) / 2400f
+        for (k in 0 until 2) {
+            val f = (t + k * 0.5f) % 1f
+            val rad = ib / 2 * (1f + f * 0.9f)
+            p.style = Paint.Style.STROKE; p.strokeWidth = resources.displayMetrics.density * 1.5f
+            p.color = Color.WHITE; p.alpha = (110 * (1f - f)).toInt()
+            c.drawCircle(cx, cy, rad, p)
+        }
+        p.style = Paint.Style.FILL; p.alpha = 255
     }
     override fun tap() = open(Intent(Settings.Panel.ACTION_WIFI))
 
@@ -228,9 +284,14 @@ class WifiTile(ctx: Context) : StatusTile(ctx, R.drawable.ic_wifi, "Wi‑Fi") {
             cm?.registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), cb)
         } catch (_: Exception) {
         }
+        try { context.registerReceiver(scanReceiver, IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)) } catch (_: Exception) {}
+        readScan()
+        main.post(radar); main.post(rescan)
     }
 
     override fun onDetachedFromWindow() {
+        main.removeCallbacks(radar); main.removeCallbacks(rescan)
+        try { context.unregisterReceiver(scanReceiver) } catch (_: Exception) {}
         try { cm?.unregisterNetworkCallback(cb) } catch (_: Exception) {}
         super.onDetachedFromWindow()
     }
@@ -458,6 +519,9 @@ class CleanFace(
 ) : View(ctx) {
     private var pendingTap: Runnable? = null
     private var lastUp = 0L
+    /** Opens the glass sliders; set by the launcher. */
+    var onGlassSettings: (() -> Unit)? = null
+    private val gearIcon by lazy { context.getDrawable(R.drawable.ic_settings)?.mutate() }
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val thin = Typeface.create("sans-serif-thin", Typeface.NORMAL)
     private val light = Typeface.create("sans-serif-light", Typeface.NORMAL)
@@ -723,6 +787,7 @@ class CleanFace(
             val box = RectF(left, y, left + cw, y + nh)
             notifBox.set(box)
             glass(c, box, d)
+            y = box.bottom + gap
             gooDrawn = false
             if (preview != null && open > 0f) {
                 // The whole panel turns to the same liquid as the card above it.
@@ -754,7 +819,34 @@ class CleanFace(
             }
         }
         p.clearShadowLayer()
+        // ---- Frosted gear, bottom-left: opens just the glass settings.
+        val gs = 46 * d
+        if (onGlassSettings != null && y + gs <= h) {
+            val g = RectF(left, y, left + gs, y + gs)
+            drawFrostedGear(c, g, d)
+            cards += RectF(g.left - 8 * d, g.top - 8 * d, g.right + 8 * d, g.bottom + 8 * d) to "glass"
+        }
         if (gooDrawn) drawPreviewContent(c, d) else drawPreview(c, d)
+    }
+
+    private fun drawFrostedGear(c: Canvas, g: RectF, d: Float) {
+        val r = g.width() / 2
+        val ta = glassTopAlpha()
+        p.shader = LinearGradient(0f, g.top, 0f, g.bottom, (min(255, ta + 10) shl 24) or 0x161A26, (min(255, ta + 30) shl 24) or 0x0C0F18, Shader.TileMode.CLAMP)
+        c.drawCircle(g.centerX(), g.centerY(), r, p)
+        // Milky sheen across the top half, like frosted glass catching light.
+        p.shader = LinearGradient(0f, g.top, 0f, g.centerY(), 0x40FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+        c.drawCircle(g.centerX(), g.centerY(), r, p)
+        p.shader = null
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d; p.color = 0x4DFFFFFF
+        c.drawCircle(g.centerX(), g.centerY(), r - 0.5f * d, p)
+        p.style = Paint.Style.FILL
+        val ic = r * 0.95f
+        gearIcon?.let {
+            it.setTint(0xE6FFFFFF.toInt())
+            it.setBounds((g.centerX() - ic / 2).toInt(), (g.centerY() - ic / 2).toInt(), (g.centerX() + ic / 2).toInt(), (g.centerY() + ic / 2).toInt())
+            it.draw(c)
+        }
     }
 
     // ---------------------------------------------------------------- Notification preview
@@ -786,6 +878,29 @@ class CleanFace(
     private var overCard = false; private var overX = 0f; private var overY = 0f
     private var armT = 0f                                  // 0..1 glow while the finger rests on the card
     private val noteHits = ArrayList<Pair<RectF, NotifStore.Note>>()
+    // Swiping a single notification sideways on the card dismisses just that one.
+    private val dismissedKeys = HashSet<String>()
+    private var swipeNote: NotifStore.Note? = null
+    private var swipeX0 = 0f
+    private var swipeDx = 0f
+    private var dismissedThisTouch = false
+    private fun liveNotes(k: String) = NotifStore.byPkg[k.substringBefore('/')].orEmpty().filter { it.key !in dismissedKeys }
+
+    private fun trackSwipe(x: Float, y: Float) {
+        val d = resources.displayMetrics.density
+        val row = noteHits.firstOrNull { it.first.contains(x, y) }?.second
+        if (row == null || row !== swipeNote) { swipeNote = row; swipeX0 = x; swipeDx = 0f; return }
+        swipeDx = x - swipeX0
+        if (kotlin.math.abs(swipeDx) > 110 * d) {
+            dismissedKeys += row.key
+            BadgeService.dismiss(row.key)
+            dismissedThisTouch = true
+            swipeNote = null; swipeDx = 0f
+            performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
+            kickJelly(0.7f)
+        }
+        invalidate()
+    }
 
     /**
      * A drop touching water: a dip right where the neck meets each surface, which then travels outward
@@ -808,7 +923,7 @@ class CleanFace(
     private fun openNotification(x: Float, y: Float) {
         val k = preview ?: return
         val note = noteHits.firstOrNull { it.first.contains(x, y) }?.second
-            ?: NotifStore.byPkg[k.substringBefore('/')].orEmpty().firstOrNull()
+            ?: liveNotes(k).firstOrNull()
         performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
         val pi = note?.content
         if (pi == null || !sendPending(context, pi)) repo.launch(k, this)
@@ -911,7 +1026,7 @@ class CleanFace(
         val d = resources.displayMetrics.density
         val pad = 18 * d
         val tw = min(width - 32 * d, 560 * d) - pad * 2
-        val notes = NotifStore.byPkg[k.substringBefore('/')].orEmpty()
+        val notes = liveNotes(k)
         var hgt = pad + 26 * d + 14 * d
         if (notes.isEmpty()) hgt += 30 * d
         p.textSize = 14 * d; p.typeface = light
@@ -1183,20 +1298,6 @@ class CleanFace(
         noteHits.clear()
         c.save(); c.translate(0f, 10 * d * (1 - fadeT)); drawNotes(c, k, content, 0f, textA * (if (prevKey != null) fadeT else 1f), d, record = true); c.restore()
         c.restore()
-        // "Let go to open" once the finger rests on the card.
-        if (armT > 0.02f) {
-            p.shader = null; p.clearShadowLayer()
-            p.textSize = 13 * d; p.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            val label = "Let go to open"
-            val tw = p.measureText(label)
-            val py = steady.bottom - 16 * d
-            val pill = RectF(steady.centerX() - tw / 2 - 14 * d, py - 14 * d, steady.centerX() + tw / 2 + 14 * d, py + 12 * d)
-            p.color = Color.WHITE; p.alpha = (235 * armT * textA).toInt()
-            c.drawRoundRect(pill, 13 * d, 13 * d, p)
-            p.color = 0xFF1B1E2A.toInt(); p.alpha = (255 * armT * textA).toInt()
-            c.drawText(label, steady.centerX() - tw / 2, py + 4.5f * d, p)
-            p.alpha = 255; p.typeface = Typeface.DEFAULT
-        }
     }
 
     /** Opens (or closes) the preview on the first app with notifications, so glass settings can be seen live. */
@@ -1219,7 +1320,7 @@ class CleanFace(
         val a = (alpha * 255).toInt()
         val pad = 18 * d
         val pkg = k.substringBefore('/')
-        val notes = NotifStore.byPkg[pkg].orEmpty()
+        val notes = liveNotes(k)
         c.save(); c.clipRect(box); c.translate(dx, 0f)
         val ic = 26 * d
         repo.icon(k)?.let { it.alpha = a; it.setBounds((box.left + pad).toInt(), (box.top + pad).toInt(), (box.left + pad + ic).toInt(), (box.top + pad + ic).toInt()); it.draw(c); it.alpha = 255 }
@@ -1240,6 +1341,12 @@ class CleanFace(
         }
         notes.take(3).forEachIndexed { i, note ->
             if (y + 40 * d > box.bottom - pad * 0.6f) return@forEachIndexed
+            val sliding = record && note === swipeNote && swipeDx != 0f
+            val rowA = a
+            if (sliding) {
+                c.save(); c.translate(swipeDx, 0f)
+            }
+            val a = if (sliding) (rowA * (1f - kotlin.math.abs(swipeDx) / (150 * d)).coerceIn(0.15f, 1f)).toInt() else rowA
             if (i > 0) { p.color = Color.WHITE; p.alpha = (a * 0.12f).toInt(); c.drawRect(box.left + pad, y - 7 * d, box.right - pad, y - 6 * d, p) }
             p.textAlign = Paint.Align.LEFT; p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 15 * d; p.color = Color.WHITE; p.alpha = a
             var t = note.title.ifBlank { label }
@@ -1252,6 +1359,7 @@ class CleanFace(
             val lines = wrapText(note.text, tw, if (notes.size == 1) 4 else 2)
             lines.forEachIndexed { li, l -> c.drawText(l, box.left + pad, y + 34 * d + li * 19 * d, p) }
             val rowEnd = y + 34 * d + lines.size * 19 * d + 12 * d
+            if (sliding) c.restore()
             if (record) noteHits += RectF(box.left, y - 7 * d, box.right, rowEnd - 5 * d) to note
             y = rowEnd
         }
@@ -1366,20 +1474,27 @@ class CleanFace(
                         kickJelly(if (over) 1f else 0.5f)
                     }
                     overX = e.x; overY = e.y
+                    if (over) trackSwipe(e.x, e.y) else if (swipeNote != null) { swipeNote = null; swipeDx = 0f; invalidate() }
                     if (!over && e.y > notifBox.top - 40 * resources.displayMetrics.density) followFinger(e.x)
                 }
                 return true
             }
-            MotionEvent.ACTION_CANCEL -> { removeCallbacks(showPreviewRunnable); pressedApp = null; overCard = false; closePreview(); return true }
+            MotionEvent.ACTION_CANCEL -> { removeCallbacks(showPreviewRunnable); pressedApp = null; overCard = false; swipeNote = null; swipeDx = 0f; dismissedThisTouch = false; closePreview(); return true }
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(showPreviewRunnable)
                 pressedApp = null
                 if (preview != null) {
-                    if (overCard) openNotification(e.x, e.y)
-                    overCard = false
+                    // After dismissing one, letting go just closes the card instead of opening another.
+                    if (overCard && !dismissedThisTouch) openNotification(e.x, e.y)
+                    overCard = false; swipeNote = null; swipeDx = 0f; dismissedThisTouch = false
                     closePreview(); return true
                 }
             }
+        }
+        if (e.actionMasked == MotionEvent.ACTION_UP && card == "glass" && e.eventTime - e.downTime < 400) {
+            performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+            onGlassSettings?.invoke()
+            return true
         }
         if (e.actionMasked == MotionEvent.ACTION_UP && e.eventTime - e.downTime < 400) {
             // Double tap anywhere brings the widgets back; a single tap waits a beat before acting.

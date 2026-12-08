@@ -58,7 +58,7 @@
         <SwitchPreferenceCompat
             app:defaultValue="true"
             app:key="clean_default"
-            app:summary="Unlocking the phone or coming home from an app lands on the clean screen"
+            app:summary="Unlocking the phone lands on the clean screen. Tap with two fingers anywhere to switch back and forth."
             app:title="Start on the clean screen" />
         <Preference
             app:key="glass_sheet"
@@ -66,8 +66,12 @@
             app:title="Glass" />
         <Preference
             app:key="phone_care"
-            app:summary="Screen time per app, apps you don't use, and battery"
+            app:summary="Screen time per app, and apps you don't use with a quick uninstall"
             app:title="Phone care" />
+        <Preference
+            app:key="widget_alpha_sheet"
+            app:summary="Make widgets see-through, adjusted live. Each widget can also have its own, from its style menu."
+            app:title="Widget transparency" />
     </PreferenceCategory>
 
     <PreferenceCategory app:title="Jarvis">

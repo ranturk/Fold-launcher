@@ -192,31 +192,10 @@ class BedsideClockActivity : Activity() {
         updateDots()
 
         // Home Assistant sheet
-        sheet = object : FrameLayout(this) {
-            // Swipe up from the bottom edge to close: the sheet follows the finger, then flies away or springs back.
-            var startY = -1f; var dragging = false
-            override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
-                when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> { startY = if (e.y > height - dp(96)) e.y else -1f; dragging = false }
-                    MotionEvent.ACTION_MOVE -> if (startY >= 0 && startY - e.y > dp(14)) { dragging = true; return true }
-                }
-                return false
-            }
-            override fun onTouchEvent(e: MotionEvent): Boolean {
-                if (!dragging) return super.onTouchEvent(e)
-                val dy = (e.y - startY).coerceAtMost(0f)
-                when (e.actionMasked) {
-                    MotionEvent.ACTION_MOVE -> { translationY = dy; alpha = 1f + dy / (height * 1.4f) }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        dragging = false
-                        if (-dy > dp(110)) animate().translationY(-height.toFloat()).alpha(0f).setDuration(240)
-                            .setInterpolator(android.view.animation.PathInterpolator(0.4f, 0f, 1f, 1f))
-                            .withEndAction { visibility = View.GONE; translationY = 0f; alpha = 1f }.start()
-                        else animate().translationY(0f).alpha(1f).setDuration(320).setInterpolator(android.view.animation.OvershootInterpolator(1.2f)).start()
-                    }
-                }
-                return true
-            }
+        // Swipe up from the bottom strip to close: the sheet follows the finger, then flies away or springs back.
+        sheet = SwipeUpFrame(this).apply {
+            inZone = { y -> y > height - dp(64) }
+            onClosed = { visibility = View.GONE; translationY = 0f; alpha = 1f }
         }.apply {
             background = GradientDrawable().apply { setColor(0xF5101215.toInt()); cornerRadius = dp(28).toFloat() }
             visibility = View.GONE
@@ -225,7 +204,7 @@ class BedsideClockActivity : Activity() {
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         sheetBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(18), dp(22), dp(22)) }
         scroll.addView(sheetBody)
-        sheet.addView(scroll, FrameLayout.LayoutParams(-1, -1).apply { bottomMargin = dp(30) })
+        sheet.addView(scroll, FrameLayout.LayoutParams(-1, -1).apply { bottomMargin = dp(40) })
         sheet.addView(View(this).apply { background = GradientDrawable().apply { setColor(0x59FFFFFF); cornerRadius = dp(3).toFloat() } },
             FrameLayout.LayoutParams(dp(48), dp(5), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(12) })
         root.addView(sheet, FrameLayout.LayoutParams(-1, -1).apply { setMargins(dp(20), dp(20), dp(20), dp(20)) })
