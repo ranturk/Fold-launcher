@@ -563,7 +563,7 @@ class BedsideClockActivity : Activity() {
             alpha = if (usable) 1f else 0.35f
             setOnClickListener {
                 if (!usable) {
-                    android.widget.Toast.makeText(this@BedsideClock, if (offline) "The thermostat is offline" else "Set a mode first (it's off)", android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(it.context, if (offline) "The thermostat is offline" else "Set a mode first (it's off)", android.widget.Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
                 if (ranged) { lo += dv; hi += dv } else target += dv
