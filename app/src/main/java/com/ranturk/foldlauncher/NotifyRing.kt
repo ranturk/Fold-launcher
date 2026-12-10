@@ -77,13 +77,13 @@ class NotifyRing(ctx: Context, private val check: () -> Boolean, private val tar
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        Badges.addListener(listener)
+        NotifStore.addListener(listener)
         MailStore.addListener(listener)
         post { recheck() }
     }
 
     override fun onDetachedFromWindow() {
-        Badges.removeListener(listener)
+        NotifStore.removeListener(listener)
         MailStore.removeListener(listener)
         removeCallbacks(next)
         stop()

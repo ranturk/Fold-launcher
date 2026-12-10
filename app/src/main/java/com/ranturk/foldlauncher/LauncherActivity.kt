@@ -447,6 +447,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     override fun onPause() {
         super.onPause()
         resumedNow = false
+        cleanFace?.dismissPreview()
         NotifyMotion.visible = false
         (orb as? JarvisOrbView)?.onPause()
         cancelTransient()
@@ -502,6 +503,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun handleBack() {
         when {
+            cleanFace?.dismissPreview() == true -> {}
             glassSheet != null -> closeGlassSheet()
             popup?.isShowing == true -> popup?.dismiss()
             mediaSheet != null -> closeMediaSheet()

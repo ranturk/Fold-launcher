@@ -46,7 +46,13 @@ object NotifStore {
     class Note(val title: String, val text: String, val time: Long, val content: android.app.PendingIntent?, val key: String)
     @Volatile var byPkg: Map<String, List<Note>> = emptyMap()
         private set
-    fun update(m: Map<String, List<Note>>) { byPkg = m }
+    private val listeners = mutableListOf<() -> Unit>()
+    fun addListener(l: () -> Unit) { listeners.add(l) }
+    fun removeListener(l: () -> Unit) { listeners.remove(l) }
+    fun update(m: Map<String, List<Note>>) {
+        byPkg = m
+        listeners.toList().forEach { it() }
+    }
 }
 
 /** Recent email notifications (from any mail app), for the Inbox widget. */

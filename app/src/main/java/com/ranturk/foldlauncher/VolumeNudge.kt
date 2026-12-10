@@ -194,7 +194,7 @@ object VolumeNudge {
                 fill.lineTo(x, y)
             }
             fill.lineTo(edge, height.toFloat()); fill.close()
-            p.shader = LinearGradient(0f, surface, 0f, bot, 0xFFE4E6EA.toInt(), 0xFFB4B8C0.toInt(), Shader.TileMode.CLAMP)
+            p.shader = LinearGradient(0f, surface, 0f, bot, 0xFFF5F6F8.toInt(), 0xFFDDE1E6.toInt(), Shader.TileMode.CLAMP)
             c.drawPath(fill, p)
             // Glassy sheen down the outer side.
             p.shader = LinearGradient(edge - out, 0f, edge - out * 0.45f, 0f, 0x26FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)

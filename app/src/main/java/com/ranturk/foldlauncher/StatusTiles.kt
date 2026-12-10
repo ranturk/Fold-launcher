@@ -1163,7 +1163,15 @@ class CleanFace(
         }
     }
 
+    /** The bubble stays up after a tap (or a hold without sliding) until you tap away. */
+    private var sticky = false
+    private var stickyOnCard = false
+
+    /** Closes the notification bubble if it's up (back button, leaving home). */
+    fun dismissPreview(): Boolean { if (preview == null) return false; closePreview(); return true }
+
     private fun closePreview() {
+        sticky = false
         if (preview == null) return
         openTarget = 0f
         lastFrame = System.nanoTime(); removeCallbacks(frame); postOnAnimation(frame)
@@ -1551,12 +1559,21 @@ class CleanFace(
         val card = cards.lastOrNull { it.first.contains(e.x, e.y) }?.second
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (sticky && preview != null) {
+                    // The card is staying up on its own: this touch works on it.
+                    downX = e.x; downY = e.y
+                    val d = resources.displayMetrics.density
+                    stickyOnCard = e.x > cardBox.left - 8 * d && e.x < cardBox.right + 8 * d && e.y > cardBox.top - 8 * d && e.y < notifBox.top
+                    if (stickyOnCard) { overCard = true; dismissedThisTouch = false; flickN = 0; trackSwipe(e.x, e.y) }
+                    return true
+                }
                 if (app == null && card == null) return false
                 pressedApp = app; downX = e.x; downY = e.y
                 if (app != null) postDelayed(showPreviewRunnable, 220)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                if (sticky && preview != null) { if (stickyOnCard) trackSwipe(e.x, e.y); return true }
                 val pa = pressedApp ?: return true
                 val slop = 10 * resources.displayMetrics.density
                 if (preview == null && kotlin.math.hypot(e.x - downX, e.y - downY) > slop) {
@@ -1582,7 +1599,32 @@ class CleanFace(
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(showPreviewRunnable)
                 pressedApp = null
+                if (sticky && preview != null) {
+                    val slop = 12 * resources.displayMetrics.density
+                    val tap = kotlin.math.hypot(e.x - downX, e.y - downY) < slop
+                    when {
+                        stickyOnCard && dismissedThisTouch -> {
+                            // Dismissed one: stay up for the rest, close after the last.
+                            if (preview?.let { liveNotes(it).isEmpty() } != false) closePreview()
+                        }
+                        stickyOnCard && tap -> { openNotification(e.x, e.y); closePreview() }
+                        stickyOnCard -> {}
+                        tap && app != null && app != preview && liveNotes(app).isNotEmpty() -> {
+                            // Tapped another app with notifications: the bubble moves over to it.
+                            followFinger(e.x)
+                        }
+                        app != null && tap && app == preview -> { repo.launch(app, this); closePreview() }
+                        else -> closePreview()
+                    }
+                    overCard = false; swipeNote = null; swipeDx = 0f; swipeLift = 0f; dismissedThisTouch = false; stickyOnCard = false
+                    invalidate()
+                    return true
+                }
                 if (preview != null) {
+                    // Held and let go without sliding anywhere: the bubble stays up on its own.
+                    if (!overCard && !dismissedThisTouch && kotlin.math.hypot(e.x - downX, e.y - downY) < 24 * resources.displayMetrics.density) {
+                        sticky = true; invalidate(); return true
+                    }
                     // After dismissing one, letting go just closes the card instead of opening another.
                     if (overCard && !dismissedThisTouch) {
                         // Let go above the card (but short of dismissing): open the row you lifted.
@@ -1612,6 +1654,8 @@ class CleanFace(
                 pendingTap = null
                 performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
                 when {
+                    // An app with notifications: the bubble pops up and stays until you tap away.
+                    app != null && liveNotes(app).isNotEmpty() -> { openPreview(app); sticky = true }
                     app != null -> repo.launch(app, this)
                     card == "weather" -> if (needsLocation) (context as? Activity)?.requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), 79) else fetchWeather()
                     card == "clock" -> onClock()

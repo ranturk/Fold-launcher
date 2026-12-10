@@ -97,11 +97,11 @@ class IconView(ctx: Context, showLabel: Boolean, iconSize: Int) : LinearLayout(c
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (senderPkg != null) { Badges.addListener(senderListener); post { updateSender() } }
+        if (senderPkg != null) { NotifStore.addListener(senderListener); post { updateSender() } }
     }
 
     override fun onDetachedFromWindow() {
-        Badges.removeListener(senderListener)
+        NotifStore.removeListener(senderListener)
         super.onDetachedFromWindow()
     }
 
@@ -111,6 +111,8 @@ class IconView(ctx: Context, showLabel: Boolean, iconSize: Int) : LinearLayout(c
         val w = width.toFloat(); val h = height.toFloat()
         val a = (255 * senderT).toInt()
         namePaint.textSize = min(h * 0.11f, dp(22).toFloat())
+        // Dark text on light tiles (like Messages' white one), white on colourful ones.
+        namePaint.color = if (androidx.core.graphics.ColorUtils.calculateLuminance(bubbleColor) > 0.55) 0xFF1C1F26.toInt() else Color.WHITE
         namePaint.alpha = a
         val nameLine = TextUtils.ellipsize(name, namePaint, w * 0.78f, TextUtils.TruncateAt.END).toString()
         val rise = (1f - senderT) * dp(10)
@@ -129,8 +131,11 @@ class IconView(ctx: Context, showLabel: Boolean, iconSize: Int) : LinearLayout(c
      * Round "bubble" look (circle when square, capsule when stretched): a bold colour from the icon
      * with the app's white themed glyph in the middle. Fills its whole cell.
      */
+    private var bubbleColor = 0
+
     fun makeBubble(color: Int, mono: Drawable?) {
         bubble = true
+        bubbleColor = color
         glyph = mono != null
         if (mono != null) image.setImageDrawable(mono)
         image.scaleType = ImageView.ScaleType.FIT_CENTER

@@ -179,6 +179,12 @@ class MailCard(
         count.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(darker(0.55f)) }
         bottom.addView(count, LinearLayout.LayoutParams(dp(32), dp(32)))
         addView(bottom, LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(16), 0, dp(16), dp(14)) })
+        // The app name at the bottom goes straight into the app.
+        bottom.setOnClickListener {
+            performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+            appKey?.let { repo.launch(it, this) } ?: run { if (webUrl != null) openWeb() }
+        }
+        bottom.setOnLongClickListener { performLongClick() }
         if (Prefs.bool(ctx, "widget_ring", true)) addView(NotifyRing(ctx, { mails().isNotEmpty() }) { this }, LayoutParams(1, 1))
         setOnClickListener {
             performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
@@ -296,12 +302,18 @@ class MailCard(
             card.addView(android.widget.HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false; addView(chips) },
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
             card.addView(TextView(ctx).apply {
-                text = "Slide sideways to dismiss"; textSize = 11.5f; setTextColor((ink and 0x00FFFFFF) or 0x80000000.toInt()); gravity = Gravity.CENTER
+                text = "Tap to open · slide sideways to dismiss"; textSize = 11.5f; setTextColor((ink and 0x00FFFFFF) or 0x80000000.toInt()); gravity = Gravity.CENTER
                 setPadding(0, dp(12), 0, 0)
             })
         }
         fill(m)
 
+        // Tapping the email itself opens it (that exact email when Outlook allows, else the app).
+        card.setOnClickListener {
+            val m0 = cur
+            close()
+            if (m0.intent == null || !sendPending(ctx, m0.intent)) { appKey?.let { repo.launch(it, this) } ?: run { if (webUrl != null) openWeb() } }
+        }
         // Swipe the card away to dismiss the email notification.
         var downX = 0f
         card.setOnTouchListener { v, e ->

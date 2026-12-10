@@ -40,11 +40,20 @@ import kotlin.math.sin
  */
 class BedsideStack(ctx: Context, private val onWake: () -> Unit) : View(ctx) {
     companion object {
-        val ALL = listOf("events" to "Next events", "battery" to "Battery", "weather" to "Weather", "notifications" to "Notifications", "stopwatch" to "Stopwatch")
+        val ALL = listOf("events" to "Next events", "battery" to "Battery", "weather" to "Weather", "notifications" to "Notifications",
+            "stopwatch" to "Stopwatch", "alarm" to "Next alarm", "music" to "Now playing", "timer" to "Timer")
+        /** Widgets added after people already picked theirs: switched on once for everyone. */
+        private val ADDED_LATER = listOf("alarm", "music", "timer")
         const val PREF = "bedside_widgets"
         fun chosen(c: Context): List<String> {
-            val raw = Prefs.sp(c).getString(PREF, null) ?: return ALL.map { it.first }
-            return raw.split(",").filter { k -> ALL.any { it.first == k } }
+            val sp = Prefs.sp(c)
+            val raw = sp.getString(PREF, null) ?: return ALL.map { it.first }
+            var list = raw.split(",").filter { k -> ALL.any { it.first == k } }
+            if (!sp.getBoolean("bedside_added_v80", false)) {
+                list = list + ADDED_LATER.filter { it !in list }
+                sp.edit().putString(PREF, list.joinToString(",")).putBoolean("bedside_added_v80", true).apply()
+            }
+            return list
         }
     }
 
@@ -66,6 +75,12 @@ class BedsideStack(ctx: Context, private val onWake: () -> Unit) : View(ctx) {
     private var battPct = 0; private var charging = false; private var watts = 0f; private var tempF = 0
     private var swStart = 0L; private var swAccum = 0L; private var swRunning = false
     private val swButtons = arrayOf(RectF(), RectF())
+    // Timer: counts down from what you set with the buttons; buzzes when it's done.
+    private var tmEnd = 0L; private var tmLeft = 0L; private var tmRunning = false; private var tmSet = 5 * 60_000L
+    private val tmButtons = arrayOf(RectF(), RectF(), RectF())
+    private val musicButtons = arrayOf(RectF(), RectF(), RectF())
+    private var mc: android.media.session.MediaController? = null
+    private var art: android.graphics.Bitmap? = null
 
     private val bold = Typeface.create("sans-serif-condensed", Typeface.BOLD)
     private val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -74,11 +89,32 @@ class BedsideStack(ctx: Context, private val onWake: () -> Unit) : View(ctx) {
         keys = chosen(context)
         if (index >= keys.size) index = 0
         pos = index.toFloat()
-        loadEvents(); readBattery()
+        loadEvents(); readBattery(); pickMusic()
         invalidate()
     }
 
-    fun minuteTick() { readBattery(); invalidate() }
+    private val mcCallback = object : android.media.session.MediaController.Callback() {
+        override fun onPlaybackStateChanged(state: android.media.session.PlaybackState?) { invalidate() }
+        override fun onMetadataChanged(metadata: android.media.MediaMetadata?) { art = metadata?.getBitmap(android.media.MediaMetadata.METADATA_KEY_ART) ?: metadata?.getBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART); invalidate() }
+        override fun onSessionDestroyed() { mc = null; art = null; invalidate() }
+    }
+
+    private fun pickMusic() {
+        val list = try {
+            context.getSystemService(android.media.session.MediaSessionManager::class.java)
+                ?.getActiveSessions(android.content.ComponentName(context, BadgeService::class.java))
+        } catch (_: Exception) { null } ?: return
+        val best = list.firstOrNull { it.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING } ?: list.firstOrNull()
+        if (best?.sessionToken == mc?.sessionToken) return
+        mc?.unregisterCallback(mcCallback)
+        mc = best
+        best?.registerCallback(mcCallback, main)
+        art = best?.metadata?.let { it.getBitmap(android.media.MediaMetadata.METADATA_KEY_ART) ?: it.getBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART) }
+    }
+
+    override fun onDetachedFromWindow() { mc?.unregisterCallback(mcCallback); mc = null; super.onDetachedFromWindow() }
+
+    fun minuteTick() { readBattery(); pickMusic(); invalidate() }
 
     private fun loadEvents() {
         val app = context.applicationContext
@@ -175,6 +211,59 @@ class BedsideStack(ctx: Context, private val onWake: () -> Unit) : View(ctx) {
             } catch (_: Exception) {}
             "notifications" -> latestNotes().firstOrNull()?.let { (_, n) -> n.content?.let { sendPending(context, it) } }
             "battery" -> try { context.startActivity(Intent(Intent.ACTION_POWER_USAGE_SUMMARY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+            "alarm" -> try {
+                val next = context.getSystemService(android.app.AlarmManager::class.java)?.nextAlarmClock
+                val pi = next?.showIntent
+                if (pi == null || !sendPending(context, pi)) context.startActivity(Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: Exception) {}
+            "music" -> {
+                pickMusic()
+                val t = mc?.transportControls
+                when {
+                    t == null -> {}
+                    musicButtons[0].contains(x, y) -> t.skipToPrevious()
+                    musicButtons[1].contains(x, y) -> if (mc?.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING) t.pause() else t.play()
+                    musicButtons[2].contains(x, y) -> t.skipToNext()
+                    else -> mc?.sessionActivity?.let { sendPending(context, it) }
+                }
+                main.postDelayed({ invalidate() }, 300)
+            }
+            "timer" -> {
+                when {
+                    tmButtons[0].contains(x, y) -> { tmRunning = false; tmLeft = 0L; tmEnd = 0L }
+                    tmButtons[2].contains(x, y) -> {
+                        // +1 minute (to the running timer, or to the starting time).
+                        if (tmRunning) tmEnd += 60_000L else if (tmLeft > 0) tmLeft += 60_000L else tmSet = (tmSet + 60_000L).coerceAtMost(180 * 60_000L)
+                    }
+                    else -> when {
+                        tmRunning -> { tmLeft = (tmEnd - SystemClock.elapsedRealtime()).coerceAtLeast(0L); tmRunning = false }
+                        else -> { tmEnd = SystemClock.elapsedRealtime() + (if (tmLeft > 0) tmLeft else tmSet); tmLeft = 0L; tmRunning = true; timerTick() }
+                    }
+                }
+                invalidate()
+            }
+        }
+    }
+
+    private fun timerTick() {
+        main.removeCallbacks(timerRun); main.post(timerRun)
+    }
+
+    private val timerRun = object : Runnable {
+        override fun run() {
+            if (!tmRunning) return
+            if (SystemClock.elapsedRealtime() >= tmEnd) {
+                tmRunning = false; tmLeft = 0L
+                onWake()
+                try {
+                    val vib = context.getSystemService(android.os.VibratorManager::class.java)?.defaultVibrator
+                    vib?.vibrate(android.os.VibrationEffect.createWaveform(longArrayOf(0, 400, 250, 400, 250, 700), -1))
+                } catch (_: Exception) {}
+                try { android.media.RingtoneManager.getRingtone(context, android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM))?.play() } catch (_: Exception) {}
+                invalidate(); return
+            }
+            invalidate()
+            main.postDelayed(this, 250)
         }
     }
 
@@ -241,6 +330,9 @@ class BedsideStack(ctx: Context, private val onWake: () -> Unit) : View(ctx) {
                 "weather" -> drawWeather(c, r)
                 "notifications" -> drawNotes(c, r)
                 "stopwatch" -> drawStopwatch(c, r)
+                "alarm" -> drawAlarm(c, r)
+                "music" -> drawMusic(c, r)
+                "timer" -> drawTimer(c, r)
             }
             c.restore(); c.restore()
         }
@@ -383,5 +475,106 @@ class BedsideStack(ctx: Context, private val onWake: () -> Unit) : View(ctx) {
             path.moveTo(b.centerX() - bs * 0.12f, b.centerY() - bs * 0.2f); path.lineTo(b.centerX() + bs * 0.2f, b.centerY()); path.lineTo(b.centerX() - bs * 0.12f, b.centerY() + bs * 0.2f); path.close()
             p.color = Color.WHITE; c.drawPath(path, p)
         }
+    }
+
+    private fun drawAlarm(c: Canvas, r: RectF) {
+        val pad = 24 * d
+        val next = try { context.getSystemService(android.app.AlarmManager::class.java)?.nextAlarmClock } catch (_: Exception) { null }
+        // Soft violet glow from the bottom, like night turning to morning.
+        p.shader = android.graphics.RadialGradient(r.centerX(), r.bottom, r.width() * 0.9f, 0x4D7A5CFF, 0x00000000, Shader.TileMode.CLAMP)
+        c.drawRect(r, p); p.shader = null
+        text(c, "Alarm", r.left + pad, r.top + pad + 18 * d, 19 * d, Color.WHITE, bold)
+        if (next == null) { text(c, "No alarm set", r.left + pad, r.centerY() + 10 * d, 24 * d, 0x99FFFFFF.toInt(), bold); return }
+        val t = next.triggerTime
+        val f = if (DateFormat.is24HourFormat(context)) "HH:mm" else "h:mm"
+        text(c, DateFormat.format(f, t).toString(), r.left + pad - 3 * d, r.centerY() + r.height() * 0.12f, r.height() * 0.3f, 0xFFE6E8EC.toInt(), bold)
+        if (!DateFormat.is24HourFormat(context)) {
+            p.textSize = r.height() * 0.3f; p.typeface = bold
+            val w = p.measureText(DateFormat.format(f, t).toString())
+            text(c, DateFormat.format("a", t).toString(), r.left + pad + w + 4 * d, r.centerY() + r.height() * 0.12f, 20 * d, 0xB3FFFFFF.toInt(), bold)
+        }
+        val mins = ((t - System.currentTimeMillis()) / 60_000).coerceAtLeast(0)
+        val inText = if (mins >= 60) "in ${mins / 60} h ${mins % 60} min" else "in $mins min"
+        val day = DateFormat.format("EEEE", t).toString()
+        text(c, "$day · $inText", r.left + pad, r.bottom - pad, 17 * d, 0xB3FFFFFF.toInt(), maxW = r.width() - pad * 2)
+    }
+
+    private fun drawMusic(c: Canvas, r: RectF) {
+        val pad = 22 * d
+        val md = mc?.metadata
+        val title = md?.getString(android.media.MediaMetadata.METADATA_KEY_TITLE)
+        if (mc == null || title == null) {
+            text(c, "Nothing playing", r.centerX(), r.centerY(), 18 * d, 0x99FFFFFF.toInt(), align = Paint.Align.CENTER)
+            musicButtons.forEach { it.setEmpty() }; return
+        }
+        val artist = md?.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST) ?: md?.getString(android.media.MediaMetadata.METADATA_KEY_ALBUM) ?: ""
+        val playing = mc?.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
+        // Album art fills the top, fading into the card.
+        val artH = r.height() * 0.5f
+        art?.let { b ->
+            c.save(); c.clipRect(r.left, r.top, r.right, r.top + artH)
+            val sc = maxOf(r.width() / b.width, artH / b.height)
+            val dw = b.width * sc; val dh = b.height * sc
+            p.alpha = 255
+            c.drawBitmap(b, null, RectF(r.centerX() - dw / 2, r.top + artH / 2 - dh / 2, r.centerX() + dw / 2, r.top + artH / 2 + dh / 2), p)
+            c.restore()
+            p.shader = LinearGradient(0f, r.top + artH * 0.35f, 0f, r.top + artH, 0x000B0C0F, 0xFF0B0C0F.toInt(), Shader.TileMode.CLAMP)
+            c.drawRect(r.left, r.top, r.right, r.top + artH, p); p.shader = null
+        }
+        val ty = r.top + artH + 8 * d
+        text(c, title, r.left + pad, ty, 21 * d, Color.WHITE, bold, maxW = r.width() - pad * 2)
+        text(c, artist, r.left + pad, ty + 24 * d, 16 * d, 0xA6FFFFFF.toInt(), maxW = r.width() - pad * 2)
+        val bs = minOf(r.width() * 0.2f, (r.bottom - ty - 40 * d) * 0.9f).coerceAtLeast(30 * d)
+        val by = r.bottom - pad - bs
+        for (i in 0..2) {
+            val cx = r.centerX() + (i - 1) * bs * 1.35f
+            musicButtons[i].set(cx - bs / 2, by, cx + bs / 2, by + bs)
+        }
+        p.color = 0x26FFFFFF; c.drawOval(musicButtons[1], p)
+        p.color = Color.WHITE
+        fun tri(cx: Float, cy: Float, s: Float, dir: Float) {
+            val path = android.graphics.Path()
+            path.moveTo(cx - s * 0.5f * dir, cy - s * 0.55f); path.lineTo(cx + s * 0.5f * dir, cy); path.lineTo(cx - s * 0.5f * dir, cy + s * 0.55f); path.close()
+            c.drawPath(path, p)
+        }
+        val s1 = bs * 0.28f
+        musicButtons[0].let { b -> tri(b.centerX() + s1 * 0.3f, b.centerY(), s1, -1f); c.drawRect(b.centerX() - s1 * 0.75f, b.centerY() - s1 * 0.55f, b.centerX() - s1 * 0.55f, b.centerY() + s1 * 0.55f, p) }
+        musicButtons[2].let { b -> tri(b.centerX() - s1 * 0.3f, b.centerY(), s1, 1f); c.drawRect(b.centerX() + s1 * 0.55f, b.centerY() - s1 * 0.55f, b.centerX() + s1 * 0.75f, b.centerY() + s1 * 0.55f, p) }
+        musicButtons[1].let { b ->
+            if (playing) {
+                val bw = bs * 0.09f
+                c.drawRoundRect(b.centerX() - bw * 2, b.centerY() - bs * 0.18f, b.centerX() - bw * 0.6f, b.centerY() + bs * 0.18f, bw / 2, bw / 2, p)
+                c.drawRoundRect(b.centerX() + bw * 0.6f, b.centerY() - bs * 0.18f, b.centerX() + bw * 2, b.centerY() + bs * 0.18f, bw / 2, bw / 2, p)
+            } else tri(b.centerX() + bs * 0.04f, b.centerY(), bs * 0.34f, 1f)
+        }
+    }
+
+    private fun drawTimer(c: Canvas, r: RectF) {
+        val left = when {
+            tmRunning -> (tmEnd - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            tmLeft > 0 -> tmLeft
+            else -> tmSet
+        }
+        val total = if (tmRunning || tmLeft > 0) maxOf(left, tmSet) else tmSet
+        val cx = r.centerX(); val cy = r.centerY() - r.height() * 0.06f
+        val rad = minOf(r.width(), r.height()) * 0.36f
+        val arc = RectF(cx - rad, cy - rad, cx + rad, cy + rad)
+        p.style = Paint.Style.STROKE; p.strokeCap = Paint.Cap.ROUND; p.strokeWidth = 10 * d
+        p.color = 0xFF1E2024.toInt(); c.drawCircle(cx, cy, rad, p)
+        p.color = 0xFFFFB35C.toInt(); c.drawArc(arc, -90f, 360f * (left.toFloat() / total.coerceAtLeast(1L)), false, p)
+        p.style = Paint.Style.FILL; p.strokeCap = Paint.Cap.BUTT
+        val sec = (left + 999) / 1000
+        val label = if (sec >= 3600) String.format("%d:%02d:%02d", sec / 3600, sec / 60 % 60, sec % 60) else String.format("%d:%02d", sec / 60, sec % 60)
+        text(c, label, cx, cy + rad * 0.16f, rad * 0.46f, Color.WHITE, bold, Paint.Align.CENTER)
+        text(c, if (tmRunning) "Timer" else if (tmLeft > 0) "Paused" else "Set with +1", cx, cy + rad * 0.5f, 14 * d, 0x99FFFFFF.toInt(), align = Paint.Align.CENTER)
+        // Reset · start/pause · +1 min
+        val bs = r.width() * 0.15f; val by = r.bottom - 18 * d - bs
+        for (i in 0..2) { val bx = cx + (i - 1) * bs * 1.4f; tmButtons[i].set(bx - bs / 2, by, bx + bs / 2, by + bs) }
+        p.color = 0xFF3D3A5C.toInt(); c.drawRoundRect(tmButtons[0], bs * 0.3f, bs * 0.3f, p)
+        p.color = if (tmRunning) 0xFF55493A.toInt() else 0xFF2F5C45.toInt(); c.drawRoundRect(tmButtons[1], bs * 0.3f, bs * 0.3f, p)
+        p.color = 0xFF3A4A5C.toInt(); c.drawRoundRect(tmButtons[2], bs * 0.3f, bs * 0.3f, p)
+        text(c, "↺", tmButtons[0].centerX(), tmButtons[0].centerY() + bs * 0.16f, bs * 0.45f, Color.WHITE, bold, Paint.Align.CENTER)
+        text(c, if (tmRunning) "❚❚" else "▶", tmButtons[1].centerX(), tmButtons[1].centerY() + bs * 0.14f, bs * 0.36f, Color.WHITE, bold, Paint.Align.CENTER)
+        text(c, "+1", tmButtons[2].centerX(), tmButtons[2].centerY() + bs * 0.14f, bs * 0.38f, Color.WHITE, bold, Paint.Align.CENTER)
     }
 }
