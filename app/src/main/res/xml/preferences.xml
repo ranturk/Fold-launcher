@@ -79,6 +79,12 @@
             app:title="Camera island" />
         <SwitchPreferenceCompat
             app:defaultValue="true"
+            app:dependency="punch_island"
+            app:key="punch_status"
+            app:summary="The island shows the time and battery, and tapping it opens a panel with the date, Wi‑Fi, signal, Bluetooth, sound mode, alarm and notifications"
+            app:title="Island as status bar" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
             app:key="punch_buddy"
             app:summary="A tiny robot who peeks out from the camera hole, hangs from it and wanders the status bar now and then"
             app:title="Camera buddy" />

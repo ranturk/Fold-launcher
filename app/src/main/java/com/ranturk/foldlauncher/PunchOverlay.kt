@@ -52,7 +52,7 @@ object PunchOverlay {
     private var view: PunchView? = null
     private val main = Handler(Looper.getMainLooper())
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
-        if (k == "punch_island" || k == "punch_buddy") main.post { refresh() }
+        if (k == "punch_island" || k == "punch_buddy" || k == "punch_status") main.post { refresh() }
     }
 
     fun start(s: AccessibilityService) {
@@ -72,6 +72,8 @@ object PunchOverlay {
     private val rebuild = Runnable { refresh() }
 
     private fun remove() {
+        tapView?.let { t -> try { wm?.removeView(t) } catch (_: Exception) {} }
+        tapView = null
         view?.let { v -> v.release(); try { wm?.removeView(v) } catch (_: Exception) {} }
         view = null
     }
@@ -88,9 +90,9 @@ object PunchOverlay {
         val hole = display.cutout?.boundingRects?.firstOrNull { it.top <= 4 && it.width() < dm.widthPixels / 3 && it.height() > 0 } ?: return
         val manager = s.getSystemService(WindowManager::class.java) ?: return
         val d = dm.density
-        val v = PunchView(s, RectF(hole), island, buddy)
+        val v = PunchView(s, RectF(hole), island, buddy, Prefs.bool(s, "punch_status", true))
         val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT, (hole.bottom + 96 * d).toInt(),
+            WindowManager.LayoutParams.MATCH_PARENT, (hole.bottom + 250 * d).toInt(),
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
@@ -100,10 +102,84 @@ object PunchOverlay {
             x = 0; y = 0
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
-        try { manager.addView(v, lp); wm = manager; view = v } catch (_: Exception) {}
+        try { manager.addView(v, lp); wm = manager; view = v } catch (_: Exception) { return }
+        // A small invisible touch area over the island, so tapping it opens the status panel.
+        if (island) {
+            val tap = TapView(s, v)
+            val tlp = WindowManager.LayoutParams(1, 1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT).apply {
+                gravity = Gravity.TOP or Gravity.START
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+            try { manager.addView(tap, tlp); tapView = tap; v.onTapArea = { r -> moveTap(r) } } catch (_: Exception) {}
+        }
     }
 
-    private class PunchView(private val ctx: Context, private val holeScreen: RectF, private val island: Boolean, private val buddy: Boolean) : View(ctx) {
+    private var tapView: TapView? = null
+
+    /** Keeps the touch area over the island (or the open panel), in screen pixels. */
+    private fun moveTap(r: android.graphics.Rect) {
+        val t = tapView ?: return
+        val lp = t.layoutParams as? WindowManager.LayoutParams ?: return
+        if (lp.x == r.left && lp.y == r.top && lp.width == r.width() && lp.height == r.height()) return
+        lp.x = r.left; lp.y = r.top; lp.width = r.width().coerceAtLeast(1); lp.height = r.height().coerceAtLeast(1)
+        try { wm?.updateViewLayout(t, lp) } catch (_: Exception) {}
+    }
+
+    private class TapView(ctx: Context, private val island: PunchView) : View(ctx) {
+        private val loc = IntArray(2)
+        override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_OUTSIDE -> island.collapse()
+                android.view.MotionEvent.ACTION_UP -> {
+                    getLocationOnScreen(loc)
+                    island.onTap(e.x + loc[0], e.y + loc[1])
+                }
+            }
+            return true
+        }
+    }
+
+    private class PunchView(private val ctx: Context, private val holeScreen: RectF, private val island: Boolean, private val buddy: Boolean,
+                            private val statusMode: Boolean) : View(ctx) {
+        /** Tells the touch window where the island (or open panel) is, in screen pixels. */
+        var onTapArea: ((android.graphics.Rect) -> Unit)? = null
+        // ---------------- status panel (tap the island)
+        private var expanded = false
+        private var expandedAt = 0L
+        private val btnNotes = RectF(); private val btnQuick = RectF()
+        private var battPct = -1; private var charging = false
+        private val battery = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, i: Intent?) {
+                i ?: return
+                val lvl = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1); val sc = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                battPct = if (lvl >= 0) lvl * 100 / sc.coerceAtLeast(1) else -1
+                val st = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                charging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL
+                invalidate()
+            }
+        }
+        private val tick = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, i: Intent?) { invalidate(); if (expanded && SystemClock.uptimeMillis() - expandedAt > 60_000) collapse() }
+        }
+
+        fun onTap(sx: Float, sy: Float) {
+            val x = sx - loc[0]; val y = sy - loc[1]
+            if (!expanded) { expanded = true; expandedAt = SystemClock.uptimeMillis(); performHaptic(); wV += 600 * d; kick(); main.postDelayed(autoClose, 9_000); return }
+            val svc = ctx as? AccessibilityService
+            when {
+                btnNotes.contains(x, y) -> svc?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
+                btnQuick.contains(x, y) -> svc?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
+            }
+            collapse()
+        }
+
+        private val autoClose = Runnable { collapse() }
+        fun collapse() { if (!expanded) return; expanded = false; main.removeCallbacks(autoClose); kick() }
+        private fun performHaptic() { performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK) }
+
         private val p = Paint(Paint.ANTI_ALIAS_FLAG)
         private val tp = TextPaint(Paint.ANTI_ALIAS_FLAG)
         private val d = resources.displayMetrics.density
@@ -153,6 +229,10 @@ object PunchOverlay {
                 } catch (_: Exception) {}
             }
             if (buddy) main.postDelayed(buddyTick, 4_000)
+            if (island) {
+                try { ctx.registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) } catch (_: Exception) {}
+                try { ctx.registerReceiver(tick, IntentFilter(Intent.ACTION_TIME_TICK)) } catch (_: Exception) {}
+            }
             kick()
         }
 
@@ -160,6 +240,8 @@ object PunchOverlay {
             main.removeCallbacksAndMessages(null)
             NotifStore.removeListener(notesListener)
             try { ctx.unregisterReceiver(power) } catch (_: Exception) {}
+            try { ctx.unregisterReceiver(battery) } catch (_: Exception) {}
+            try { ctx.unregisterReceiver(tick) } catch (_: Exception) {}
             try { ctx.getSystemService(MediaSessionManager::class.java)?.removeOnActiveSessionsChangedListener(sessions) } catch (_: Exception) {}
             mc?.unregisterCallback(mcCb); mc = null
         }
@@ -175,7 +257,7 @@ object PunchOverlay {
         }
 
         private fun holeR() = min(hole.width(), hole.height()) / 2f
-        private fun idleW(r: Float) = r * 2 + 14 * d
+        private fun idleW(r: Float) = r * 2 + 14 * d + (if (statusMode) 2 * 50 * d else 0f)
         private fun idleH(r: Float) = r * 2 + 8 * d
 
         // ---------------- events for the island
@@ -256,6 +338,8 @@ object PunchOverlay {
         }
 
         // ---------------- animation loop (only runs while something is moving)
+        private var lastExpanded = false
+        private var lastTransient = false
         private fun kick() { if (last == 0L) { last = SystemClock.uptimeMillis(); postOnAnimation(frame) } }
 
         private val frame = object : Runnable {
@@ -268,14 +352,20 @@ object PunchOverlay {
                 val transient = now < transientUntil
                 val (tw, th) = when {
                     !island -> 0f to 0f
+                    expanded -> min(360 * d, sw - 16 * d) to 196 * d
                     transient -> min(330 * d, sw - 24 * d) to max(idleH(r0), 44 * d)
-                    playing -> idleW(r0) + 96 * d to idleH(r0)
+                    playing && !statusMode -> idleW(r0) + 96 * d to idleH(r0)
                     else -> idleW(r0) to idleH(r0)
                 }
+                // Keep the touch area on the island (or the open panel).
+                val tcx = hole.centerX().coerceIn(tw / 2 + 8 * d, sw - tw / 2 - 8 * d)
+                val top = hole.centerY() - idleH(r0) / 2
+                onTapArea?.invoke(android.graphics.Rect((tcx - tw / 2 - 6 * d + loc[0]).toInt(), (top - 4 * d + loc[1]).toInt().coerceAtLeast(0),
+                    (tcx + tw / 2 + 6 * d + loc[0]).toInt(), (top + th + 6 * d + loc[1]).toInt()))
                 val k = 230f; val z = 0.55f
                 wV += (k * (tw - w) - 2 * z * sqrt(k) * wV) * dt; w += wV * dt
                 hV += (k * (th - h) - 2 * z * sqrt(k) * hV) * dt; h += hV * dt
-                val contentT = if ((transient || playing) && abs(w - tw) < 40 * d) 1f else 0f
+                val contentT = if ((expanded || transient || playing || statusMode) && abs(w - tw) < 40 * d) 1f else 0f
                 content += (contentT - content) * min(1f, dt * (if (contentT > content) 7f else 14f))
                 if (act != Act.HIDDEN && t - actStart > actLen) {
                     act = Act.HIDDEN
@@ -284,6 +374,7 @@ object PunchOverlay {
                 invalidate()
                 val moving = abs(w - tw) > 0.5f || abs(wV) > 1f || abs(h - th) > 0.5f || abs(hV) > 1f ||
                     abs(content - contentT) > 0.01f || transient || playing || act != Act.HIDDEN
+                if (lastExpanded != expanded || lastTransient != transient) { lastExpanded = expanded; lastTransient = transient; content = 0f }
                 if (moving) postOnAnimation(this) else last = 0L
             }
         }
@@ -295,15 +386,154 @@ object PunchOverlay {
             if (buddy) drawBuddy(c, hx, hy, r0)
             if (island && w > 0f) {
                 val cx = hx.coerceIn(w / 2 + 8 * d, width - w / 2 - 8 * d)
-                val rect = RectF(cx - w / 2, hy - h / 2, cx + w / 2, hy + h / 2)
+                // Grows downward from the hole, like a drop hanging off it.
+                val top = hy - idleH(r0) / 2
+                val rect = RectF(cx - w / 2, top, cx + w / 2, top + h)
                 p.shader = null; p.style = Paint.Style.FILL; p.color = Color.BLACK
-                c.drawRoundRect(rect, h / 2, h / 2, p)
-                if (content > 0.02f) drawIslandContent(c, rect, r0)
+                val rad = min(h / 2, idleH(r0) / 2 + (h - idleH(r0)) * 0.12f + 6 * d * ((h - idleH(r0)) / (150 * d)).coerceIn(0f, 1f))
+                c.drawRoundRect(rect, rad, rad, p)
+                if (content > 0.02f) {
+                    when {
+                        expanded -> drawPanel(c, rect)
+                        SystemClock.uptimeMillis() < transientUntil || (playing && !statusMode) -> drawIslandContent(c, rect, r0)
+                        statusMode -> drawStatusPill(c, rect)
+                    }
+                }
             } else if (buddy) {
                 // The hole itself hides the buddy when he's behind it.
                 p.shader = null; p.color = Color.BLACK
                 c.drawCircle(hx, hy, r0 + 1.5f * d, p)
             }
+        }
+
+        private fun timeText(): String = android.text.format.DateFormat.format(if (android.text.format.DateFormat.is24HourFormat(ctx)) "HH:mm" else "h:mm", System.currentTimeMillis()).toString()
+
+        private fun drawBattery(c: Canvas, x: Float, cy: Float, a: Int, scale: Float = 1f) {
+            // A tiny battery: outline, fill to the level (green while charging), little nub.
+            val bw = 20 * d * scale; val bh = 10 * d * scale
+            val r = RectF(x, cy - bh / 2, x + bw, cy + bh / 2)
+            p.style = Paint.Style.STROKE; p.strokeWidth = 1.2f * d; p.color = Color.WHITE; p.alpha = (a * 0.6f).toInt()
+            c.drawRoundRect(r, 3 * d * scale, 3 * d * scale, p)
+            p.style = Paint.Style.FILL
+            c.drawRoundRect(r.right + 1 * d, cy - 2 * d * scale, r.right + 2.6f * d, cy + 2 * d * scale, 1 * d, 1 * d, p)
+            val lvl = (battPct.coerceIn(0, 100)) / 100f
+            p.color = when { charging -> 0xFF6CDB8B.toInt(); battPct in 0..15 -> 0xFFFF6B5E.toInt(); else -> Color.WHITE }; p.alpha = a
+            c.drawRoundRect(r.left + 2 * d, r.top + 2 * d, r.left + 2 * d + (r.width() - 4 * d) * lvl, r.bottom - 2 * d, 1.5f * d, 1.5f * d, p)
+            p.alpha = 255
+        }
+
+        /** The always-there pill: time on the left of the hole, battery on the right. */
+        private fun drawStatusPill(c: Canvas, r: RectF) {
+            val a = (255 * content).toInt()
+            tp.textAlign = Paint.Align.LEFT; tp.typeface = android.graphics.Typeface.DEFAULT_BOLD; tp.textSize = 12.5f * d; tp.color = Color.WHITE; tp.alpha = a
+            val cy = r.centerY() + 4.3f * d
+            c.drawText(timeText(), r.left + 12 * d, cy, tp)
+            if (playing) {
+                p.color = 0xFFFFB35C.toInt(); p.alpha = a
+                for (i in 0 until 4) {
+                    val bh = (0.35f + 0.65f * abs(sin(t * (5.3f + i * 1.7f) + i))) * (r.height() - 12 * d)
+                    val x = r.right - 12 * d - i * 5 * d
+                    c.drawRoundRect(x - 1.5f * d, r.centerY() - bh / 2, x + 1.5f * d, r.centerY() + bh / 2, 1.5f * d, 1.5f * d, p)
+                }
+                p.alpha = 255
+            } else if (battPct >= 0) {
+                tp.textAlign = Paint.Align.RIGHT; tp.textSize = 11.5f * d
+                val bx = r.right - 12 * d - 22.6f * d
+                drawBattery(c, bx, r.centerY(), a)
+                c.drawText("$battPct", bx - 4 * d, cy, tp)
+                tp.textAlign = Paint.Align.LEFT
+            }
+        }
+
+        /** Tapped open: time and date, battery, connections, sound mode, alarm, waiting notifications. */
+        private fun drawPanel(c: Canvas, r: RectF) {
+            val a = (255 * content).toInt()
+            val pad = 18 * d
+            val top = r.top + idleH(holeR()) + 4 * d
+            tp.textAlign = Paint.Align.LEFT; tp.color = Color.WHITE
+            // Time and date
+            tp.typeface = android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL)
+            tp.textSize = 40 * d; tp.alpha = a
+            c.drawText(timeText(), r.left + pad, top + 36 * d, tp)
+            tp.typeface = android.graphics.Typeface.DEFAULT; tp.textSize = 13 * d; tp.alpha = (a * 0.7f).toInt()
+            c.drawText(android.text.format.DateFormat.format("EEEE, MMM d", System.currentTimeMillis()).toString(), r.left + pad, top + 56 * d, tp)
+            // Battery on the right
+            if (battPct >= 0) {
+                tp.textAlign = Paint.Align.RIGHT; tp.typeface = android.graphics.Typeface.DEFAULT_BOLD; tp.textSize = 22 * d; tp.alpha = a
+                c.drawText("$battPct%", r.right - pad, top + 30 * d, tp)
+                drawBattery(c, r.right - pad - 32 * d, top + 46 * d, a, 1.4f)
+                if (charging) { tp.textSize = 11 * d; tp.typeface = android.graphics.Typeface.DEFAULT; tp.color = 0xFF6CDB8B.toInt(); tp.alpha = a; c.drawText("Charging", r.right - pad, top + 66 * d, tp); tp.color = Color.WHITE }
+                tp.textAlign = Paint.Align.LEFT
+            }
+            // Status chips: Wi‑Fi, mobile signal, Bluetooth, sound mode, alarm
+            val chips = ArrayList<Pair<Int, String>>()
+            try {
+                val wm = ctx.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+                val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java)
+                val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+                if (caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true) {
+                    @Suppress("DEPRECATION") val ssid = wm?.connectionInfo?.ssid?.trim('"')?.takeIf { it.isNotBlank() && !it.startsWith("<") }
+                    chips += R.drawable.ic_wifi to (ssid ?: "Wi‑Fi")
+                } else chips += R.drawable.ic_wifi to (if (wm?.isWifiEnabled == true) "Not connected" else "Wi‑Fi off")
+            } catch (_: Exception) {}
+            try {
+                val tm = ctx.getSystemService(android.telephony.TelephonyManager::class.java)
+                val lvl = tm?.signalStrength?.level
+                if (lvl != null) chips += 0 to ("▂▄▆█".take(lvl.coerceIn(1, 4)) + "  " + (tm?.networkOperatorName ?: "")).trim()
+            } catch (_: Exception) {}
+            try {
+                val bt = ctx.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter
+                if (bt?.isEnabled == true) chips += R.drawable.ic_bluetooth to "On"
+            } catch (_: Exception) {}
+            try {
+                val am = ctx.getSystemService(android.media.AudioManager::class.java)
+                when (am?.ringerMode) {
+                    android.media.AudioManager.RINGER_MODE_VIBRATE -> chips += R.drawable.ic_volume_off to "Vibrate"
+                    android.media.AudioManager.RINGER_MODE_SILENT -> chips += R.drawable.ic_volume_off to "Silent"
+                    else -> chips += R.drawable.ic_volume to "Sound"
+                }
+            } catch (_: Exception) {}
+            try {
+                ctx.getSystemService(android.app.AlarmManager::class.java)?.nextAlarmClock?.let {
+                    chips += R.drawable.ic_alarm to android.text.format.DateFormat.format(if (android.text.format.DateFormat.is24HourFormat(ctx)) "EEE HH:mm" else "EEE h:mm a", it.triggerTime).toString()
+                }
+            } catch (_: Exception) {}
+            var x = r.left + pad - 2 * d
+            var y = top + 74 * d
+            tp.typeface = android.graphics.Typeface.DEFAULT; tp.textSize = 12 * d
+            for ((icon, label) in chips) {
+                val lw = tp.measureText(label).coerceAtMost(110 * d)
+                val cw = (if (icon != 0) 20 * d else 0f) + lw + 16 * d
+                if (x + cw > r.right - pad + 2 * d) { x = r.left + pad - 2 * d; y += 30 * d }
+                if (y + 24 * d > r.bottom - 44 * d) break
+                p.color = 0xFF1E2128.toInt(); p.alpha = a
+                c.drawRoundRect(x, y, x + cw, y + 24 * d, 12 * d, 12 * d, p)
+                var tx = x + 8 * d
+                if (icon != 0) ctx.getDrawable(icon)?.mutate()?.let { ic -> ic.setTint(Color.WHITE); ic.alpha = a; ic.setBounds(tx.toInt(), (y + 5 * d).toInt(), (tx + 14 * d).toInt(), (y + 19 * d).toInt()); ic.draw(c) }
+                if (icon != 0) tx += 18 * d
+                tp.color = Color.WHITE; tp.alpha = a
+                c.drawText(TextUtils.ellipsize(label, tp, lw, TextUtils.TruncateAt.END).toString(), tx, y + 16.5f * d, tp)
+                x += cw + 6 * d
+            }
+            // Bottom row: waiting notifications' app icons, and the two system panels.
+            val by = r.bottom - 38 * d
+            val pkgs = NotifStore.byPkg.filterValues { it.isNotEmpty() }.keys.take(6)
+            var ix = r.left + pad
+            for (pkg in pkgs) {
+                try { ctx.packageManager.getApplicationIcon(pkg) } catch (_: Exception) { null }?.let { ic ->
+                    ic.alpha = a; ic.setBounds(ix.toInt(), (by + 4 * d).toInt(), (ix + 22 * d).toInt(), (by + 26 * d).toInt()); ic.draw(c)
+                    ix += 27 * d
+                }
+            }
+            tp.typeface = android.graphics.Typeface.DEFAULT_BOLD; tp.textSize = 11.5f * d; tp.textAlign = Paint.Align.CENTER
+            val bw = 84 * d
+            btnQuick.set(r.right - pad - bw, by, r.right - pad, by + 30 * d)
+            btnNotes.set(btnQuick.left - 6 * d - bw, by, btnQuick.left - 6 * d, by + 30 * d)
+            for ((b, label) in listOf(btnNotes to "Notifications", btnQuick to "Quick panel")) {
+                p.color = 0xFF2A2E37.toInt(); p.alpha = a; c.drawRoundRect(b, 15 * d, 15 * d, p)
+                tp.color = Color.WHITE; tp.alpha = a; c.drawText(label, b.centerX(), b.centerY() + 4 * d, tp)
+            }
+            tp.textAlign = Paint.Align.LEFT; p.alpha = 255
         }
 
         private fun drawIslandContent(c: Canvas, r: RectF, r0: Float) {

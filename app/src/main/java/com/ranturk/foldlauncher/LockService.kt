@@ -34,26 +34,50 @@ class LockService : AccessibilityService() {
             return false
         }
         // Otherwise we change the volume ourselves with no system UI, so only our blob appears.
-        if (event.action == KeyEvent.ACTION_DOWN) {
-            val dir = if (code == KeyEvent.KEYCODE_VOLUME_UP) android.media.AudioManager.ADJUST_RAISE else android.media.AudioManager.ADJUST_LOWER
-            val before = streams.associateWith { am.getStreamVolume(it) }
-            try {
-                am.adjustSuggestedStreamVolume(dir, android.media.AudioManager.USE_DEFAULT_STREAM_TYPE, 0)
-            } catch (e: Exception) {
-                // e.g. Do Not Disturb rules: let the system handle this press.
-                return false
+        // Holding the button keeps stepping (after a short pause), like the system does.
+        val up = code == KeyEvent.KEYCODE_VOLUME_UP
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) {
+                if (!step(am, up)) return false
+                handler.removeCallbacks(repeater)
+                holdUp = up; holding = true
+                handler.postDelayed(repeater, 420)
             }
-            val up = code == KeyEvent.KEYCODE_VOLUME_UP
-            // Samsung may apply the change a moment later: look for whichever stream actually moved,
-            // and fill the blob to that stream's level (media when nothing has moved yet).
-            fun find() = streams.firstOrNull { am.getStreamVolume(it) != before[it] }
-            find()?.let { lastStream = it }
-            val guess = if (lastStream >= 0) lastStream else android.media.AudioManager.STREAM_MUSIC
-            try { VolumeNudge.show(this, up, guess) } catch (_: Exception) {}
-            for (delay in longArrayOf(40, 120, 260)) handler.postDelayed({
-                find()?.let { s -> lastStream = s; try { VolumeNudge.update(this, s) } catch (_: Exception) {} }
-            }, delay)
+            KeyEvent.ACTION_UP -> { holding = false; handler.removeCallbacks(repeater) }
         }
+        return true
+    }
+
+    private var holding = false
+    private var holdUp = true
+    private val repeater = object : Runnable {
+        override fun run() {
+            if (!holding) return
+            val am = getSystemService(android.media.AudioManager::class.java) ?: return
+            step(am, holdUp)
+            handler.postDelayed(this, 85)
+        }
+    }
+
+    /** One volume step without the system slider; false if the system should handle it instead. */
+    private fun step(am: android.media.AudioManager, up: Boolean): Boolean {
+        val dir = if (up) android.media.AudioManager.ADJUST_RAISE else android.media.AudioManager.ADJUST_LOWER
+        val before = streams.associateWith { am.getStreamVolume(it) }
+        try {
+            am.adjustSuggestedStreamVolume(dir, android.media.AudioManager.USE_DEFAULT_STREAM_TYPE, 0)
+        } catch (e: Exception) {
+            // e.g. Do Not Disturb rules: let the system handle this press.
+            return false
+        }
+        // Samsung may apply the change a moment later: look for whichever stream actually moved,
+        // and fill the blob to that stream's level (media when nothing has moved yet).
+        fun find() = streams.firstOrNull { am.getStreamVolume(it) != before[it] }
+        find()?.let { lastStream = it }
+        val guess = if (lastStream >= 0) lastStream else android.media.AudioManager.STREAM_MUSIC
+        try { VolumeNudge.show(this, up, guess) } catch (_: Exception) {}
+        for (delay in longArrayOf(40, 120, 260)) handler.postDelayed({
+            find()?.let { s -> lastStream = s; try { VolumeNudge.update(this, s) } catch (_: Exception) {} }
+        }, delay)
         return true
     }
 
