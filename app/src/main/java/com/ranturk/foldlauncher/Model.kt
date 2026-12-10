@@ -55,11 +55,12 @@ class Item(
         const val WIFI = "wifi"
         const val BT = "bt"
         const val AUTOBLOCK = "autoblock"
+        const val BILLS = "bills"
         const val FLIPCLOCK = "flipclock"
         const val DESKCAL = "deskcal"
         const val CLEAN = "clean"
         const val MAIL = "mail"
-        val CARDS = setOf(WIDGET, MEDIA, INBOX, CALENDAR, WEATHER, HA, HALIGHTS)
+        val CARDS = setOf(WIDGET, MEDIA, INBOX, CALENDAR, WEATHER, HA, HALIGHTS, BILLS)
 
         fun app(key: String) = Item(APP, key = key)
 

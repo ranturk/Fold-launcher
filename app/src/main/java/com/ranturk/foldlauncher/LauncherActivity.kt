@@ -1033,6 +1033,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             }
             Item.WIFI -> WifiTile(this).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
             Item.BT -> BluetoothTile(this).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
+            Item.BILLS -> BillsCard(this).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
             Item.AUTOBLOCK -> AutoBlockerTile(this).apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
             Item.FLIPCLOCK -> FlipClockCard(this) { appMatching("clock")?.let { k -> repo.launch(k, root) } }
                 .apply { setOnLongClickListener { holdThenEdit(it, item, index); true } }
@@ -1071,6 +1072,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                     "webwork" -> "https://outlook.office.com/mail/"
                     else -> null
                 },
+                item.key?.split('|')?.getOrNull(2)?.takeIf { it.startsWith("sc:") }?.removePrefix("sc:"),
             ).apply {
                 setOnLongClickListener { holdThenEdit(it, item, index); true }
             }
@@ -1293,6 +1295,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 askPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
             },
             opt("Auto Blocker") { place(Item(Item.AUTOBLOCK), 2, 1) },
+            opt("Bills due (check-off list)") { place(Item(Item.BILLS), 2, 3) },
             opt("VPN button") { place(Item(Item.VPN), 1, 2) },
             opt("VPN card (wide)") { place(Item(Item.VPN), wide, 1) },
             opt("Media player") { place(Item(Item.MEDIA), wide, 1) },
@@ -3467,7 +3470,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 menu("Show emails for", opts)
             },
             opt("When tapped, open…") {
-                menu("Open", listOf(
+                // Outlook's own shortcuts (the ones on its icon's long-press menu), like AsWidget offers.
+                val appK = repo.apps.keys.firstOrNull { it.startsWith("$pkg/") }
+                val scs = appK?.let { repo.shortcuts(it) }.orEmpty().filter { it.isEnabled }
+                menu("Open", scs.map { sc -> opt("${repo.label(appK!!)}: ${sc.shortLabel ?: sc.id}") { open = "sc:${sc.id}"; store() } } + listOf(
                     opt("The Outlook app") { open = ""; store() },
                     opt("Outlook on the web — personal (outlook.live.com)") { open = "web"; store() },
                     opt("Outlook on the web — work (office.com)") { open = "webwork"; store() },

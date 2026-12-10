@@ -179,6 +179,8 @@ object VolumeNudge {
             // Soft shadow, then smoky frosted glass.
             p.shader = null; p.color = 0x40000000; p.setShadowLayer(16 * d, -3 * d, 4 * d, 0x55000000)
             c.drawPath(path, p); p.clearShadowLayer()
+            // Fully opaque from here (the shadow pass left the paint at 25%, which made it see-through).
+            p.color = 0xFF000000.toInt()
             p.shader = LinearGradient(edge - out, 0f, edge, 0f, 0xFF262931.toInt(), 0xFF15171C.toInt(), Shader.TileMode.CLAMP)
             c.drawPath(path, p)
             // Liquid fill rising to the volume level, sloshing as it moves.
@@ -194,7 +196,8 @@ object VolumeNudge {
                 fill.lineTo(x, y)
             }
             fill.lineTo(edge, height.toFloat()); fill.close()
-            p.shader = LinearGradient(0f, surface, 0f, bot, 0xFFF5F6F8.toInt(), 0xFFDDE1E6.toInt(), Shader.TileMode.CLAMP)
+            // One solid light grey, like the keyboard behind it.
+            p.shader = null; p.color = 0xFFE2E5E9.toInt()
             c.drawPath(fill, p)
             // Glassy sheen down the outer side.
             p.shader = LinearGradient(edge - out, 0f, edge - out * 0.45f, 0f, 0x26FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)

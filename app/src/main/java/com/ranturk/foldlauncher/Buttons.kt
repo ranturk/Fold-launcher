@@ -125,6 +125,8 @@ class MailCard(
     ctx: Context, private val repo: AppRepository, private val pkg: String,
     private val style: String? = null, private val account: String? = null, private val label: String? = null,
     private val webUrl: String? = null,
+    /** One of Outlook's own shortcuts (like the ones on its long-press menu) to open instead of the app's start screen. */
+    private val shortcutId: String? = null,
 ) : FrameLayout(ctx) {
     private val main = Handler(Looper.getMainLooper())
     private val pages = arrayOf(page(), page())
@@ -182,22 +184,30 @@ class MailCard(
         // The app name at the bottom goes straight into the app.
         bottom.setOnClickListener {
             performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
-            appKey?.let { repo.launch(it, this) } ?: run { if (webUrl != null) openWeb() }
+            openApp()
         }
         bottom.setOnLongClickListener { performLongClick() }
         if (Prefs.bool(ctx, "widget_ring", true)) addView(NotifyRing(ctx, { mails().isNotEmpty() }) { this }, LayoutParams(1, 1))
         setOnClickListener {
             performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
             val m = mails().getOrNull(idx)
-            if (m != null) openMail(m)
-            else if (webUrl != null) openWeb()
-            else appKey?.let { repo.launch(it, this) }
+            if (m != null) openMail(m) else openApp()
         }
         isLongClickable = true
         show(false)
     }
 
     /** This card's inbox on the web (e.g. outlook.live.com for a personal account), so it never shows the other account. */
+    /** Opens the app where this card is set to land: the chosen app shortcut, the web inbox, or the app. */
+    private fun openApp() {
+        val key = appKey
+        if (shortcutId != null && key != null) {
+            repo.shortcuts(key).firstOrNull { it.id == shortcutId }?.let { repo.startShortcut(it); return }
+        }
+        if (webUrl != null) { openWeb(); return }
+        key?.let { repo.launch(it, this) }
+    }
+
     private fun openWeb() {
         try {
             context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(webUrl))
@@ -297,7 +307,7 @@ class MailCard(
             chips.addView(chip("Open", true) {
                 close()
                 // The exact email first; then this card's web inbox; then the app.
-                if (m.intent == null || !sendPending(ctx, m.intent)) { if (webUrl != null) openWeb() else appKey?.let { repo.launch(it, this) } }
+                if (m.intent == null || !sendPending(ctx, m.intent)) openApp()
             })
             card.addView(android.widget.HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false; addView(chips) },
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
@@ -312,7 +322,7 @@ class MailCard(
         card.setOnClickListener {
             val m0 = cur
             close()
-            if (m0.intent == null || !sendPending(ctx, m0.intent)) { appKey?.let { repo.launch(it, this) } ?: run { if (webUrl != null) openWeb() } }
+            if (m0.intent == null || !sendPending(ctx, m0.intent)) openApp()
         }
         // Swipe the card away to dismiss the email notification.
         var downX = 0f

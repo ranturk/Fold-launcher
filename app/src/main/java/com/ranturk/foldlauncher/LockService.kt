@@ -10,6 +10,12 @@ class LockService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        try { PunchOverlay.start(this) } catch (_: Exception) {}
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        PunchOverlay.onConfig()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
@@ -60,6 +66,7 @@ class LockService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         Blackout.hide()
         VolumeNudge.remove()
+        PunchOverlay.stop()
         instance = null
         return super.onUnbind(intent)
     }

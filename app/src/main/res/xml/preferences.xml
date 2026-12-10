@@ -74,6 +74,16 @@
             app:title="Transparency" />
         <SwitchPreferenceCompat
             app:defaultValue="true"
+            app:key="punch_island"
+            app:summary="A black pill around the camera hole that stretches out for music, charging and new notifications. Uses the accessibility setting."
+            app:title="Camera island" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:key="punch_buddy"
+            app:summary="A tiny robot who peeks out from the camera hole, hangs from it and wanders the status bar now and then"
+            app:title="Camera buddy" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
             app:key="widget_ring"
             app:summary="A widget wiggles every few seconds while its app has a notification"
             app:title="Wiggle widgets with notifications" />
