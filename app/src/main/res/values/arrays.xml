@@ -22,4 +22,6 @@
     <string-array name="orb_style_values"><item>core</item><item>simple</item></string-array>
     <string-array name="orb_sizes"><item>Normal</item><item>Large</item><item>Extra large</item></string-array>
     <string-array name="orb_size_values"><item>normal</item><item>large</item><item>xl</item></string-array>
+    <string-array name="punch_where"><item>Only on the home screen</item><item>Everywhere (Samsung's status bar stays in apps)</item></string-array>
+    <string-array name="punch_where_values"><item>home</item><item>everywhere</item></string-array>
 </resources>

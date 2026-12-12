@@ -16,7 +16,24 @@ import kotlinx.coroutines.withContext
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 
-class SettingsActivity : AppCompatActivity() {
+class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPreferenceStartScreenCallback {
+    private lateinit var titleView: android.widget.TextView
+    private var containerId = 0
+
+    /** A section was tapped: open its own page, like a phone maker's settings. */
+    override fun onPreferenceStartScreen(caller: PreferenceFragmentCompat, pref: androidx.preference.PreferenceScreen): Boolean {
+        val f = SettingsFragment().apply { arguments = Bundle().apply { putString(PreferenceFragmentCompat.ARG_PREFERENCE_ROOT, pref.key) } }
+        supportFragmentManager.beginTransaction()
+            .setCustomAnimations(android.R.anim.fade_in, android.R.anim.fade_out, android.R.anim.fade_in, android.R.anim.fade_out)
+            .replace(containerId, f).addToBackStack(pref.title?.toString()).commit()
+        return true
+    }
+
+    private fun updateTitle() {
+        val n = supportFragmentManager.backStackEntryCount
+        titleView.text = if (n == 0) "Settings" else supportFragmentManager.getBackStackEntryAt(n - 1).name ?: "Settings"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root = android.widget.LinearLayout(this).apply {
@@ -30,12 +47,13 @@ class SettingsActivity : AppCompatActivity() {
             orientation = android.widget.LinearLayout.VERTICAL
             setPadding(dp(24), dp(28), dp(24), dp(12))
         }
-        header.addView(android.widget.TextView(this).apply {
+        titleView = android.widget.TextView(this).apply {
             text = "Settings"
             textSize = 32f
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             setTextColor(0xFFF2F5F8.toInt())
-        })
+        }
+        header.addView(titleView)
         header.addView(android.widget.TextView(this).apply {
             text = "Fold Launcher · build ${BuildConfig.VERSION_CODE}"
             textSize = 13f
@@ -45,6 +63,8 @@ class SettingsActivity : AppCompatActivity() {
         })
         root.addView(header)
         val container = android.widget.FrameLayout(this).apply { id = android.view.View.generateViewId() }
+        containerId = container.id
+        supportFragmentManager.addOnBackStackChangedListener { updateTitle() }
         root.addView(container, android.widget.LinearLayout.LayoutParams(MATCH, 0, 1f))
         setContentView(root)
         if (savedInstanceState == null) {
@@ -115,8 +135,11 @@ class SettingsFragment : PreferenceFragmentCompat() {
         fun tidy(g: androidx.preference.PreferenceGroup) {
             for (i in 0 until g.preferenceCount) {
                 val p = g.getPreference(i)
-                p.isIconSpaceReserved = false
-                if (p is androidx.preference.PreferenceGroup) tidy(p)
+                // Section icons are tinted soft white; everything else lines up without icon space.
+                p.icon?.mutate()?.setTint(0xFFBFE9F2.toInt())
+                p.isIconSpaceReserved = p.icon != null
+                if (p is androidx.preference.PreferenceGroup && p !is androidx.preference.PreferenceScreen) tidy(p)
+                else if (p is androidx.preference.PreferenceScreen) p.isIconSpaceReserved = true
             }
         }
         tidy(preferenceScreen)
@@ -138,6 +161,11 @@ class SettingsFragment : PreferenceFragmentCompat() {
             requireActivity().finish()
         }
         click("phone_care") { startActivity(Intent(requireContext(), PhoneCareActivity::class.java)) }
+        click("hidden_apps") {
+            startActivity(Intent(requireContext(), LauncherActivity::class.java).putExtra("hidden_apps", true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            requireActivity().finish()
+        }
         click("badge_access") {
             val cn = ComponentName(requireContext(), BadgeService::class.java)
             try {

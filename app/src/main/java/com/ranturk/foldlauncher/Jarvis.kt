@@ -91,7 +91,7 @@ object HomeAssistant {
             }
             conn.outputStream.use { it.write(body.toString().toByteArray()) }
             val code = conn.responseCode
-            if (code == 401) return Reply("Home Assistant didn't accept the token. Check it in Launcher settings › Jarvis.", true)
+            if (code == 401) return Reply("Home Assistant didn't accept the token. Check it in Settings › Jarvis & Home Assistant.", true)
             if (code !in 200..299) return Reply("Home Assistant returned an error ($code).", true)
             val o = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
             o.optString("conversation_id").takeIf { it.isNotEmpty() }?.let { conversationId = it }
@@ -99,7 +99,7 @@ object HomeAssistant {
             val speech = resp?.optJSONObject("speech")?.optJSONObject("plain")?.optString("speech") ?: ""
             Reply(speech, resp?.optString("response_type") == "error")
         } catch (e: Exception) {
-            Reply("I couldn't reach Home Assistant. Check the address in Launcher settings › Jarvis.", true)
+            Reply("I couldn't reach Home Assistant. Check the address in Settings › Jarvis & Home Assistant.", true)
         }
     }
 }
@@ -161,7 +161,7 @@ object JarvisBrain {
         val ha = HomeAssistant.configured(c)
         val useNano = Prefs.bool(c, "jarvis_nano", true) && NanoBrain.ready()
         if (!ha && !useNano) {
-            return "I'm not connected to anything yet, ${name(c)}. Add your Home Assistant address and token in Launcher settings › Jarvis."
+            return "I'm not connected to anything yet, ${name(c)}. Add your Home Assistant address and token in Settings › Jarvis & Home Assistant."
         }
         if (!useNano) return HomeAssistant.process(c, text).speech.ifBlank { "Done." }
 
@@ -179,7 +179,7 @@ object JarvisBrain {
         val isCommand = line.startsWith("COMMAND:", ignoreCase = true)
         val body = line.substringAfter(':', line).trim().trim('"')
         if (!isCommand) return if (line.startsWith("ANSWER:", ignoreCase = true)) body else plan
-        if (!ha) return "I'd need Home Assistant connected to do that, ${name(c)}. You can add it in Launcher settings › Jarvis."
+        if (!ha) return "I'd need Home Assistant connected to do that, ${name(c)}. You can add it in Settings › Jarvis & Home Assistant."
 
         var r = HomeAssistant.process(c, body)
         if (r.error && body != text) {

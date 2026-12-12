@@ -52,7 +52,28 @@ object PunchOverlay {
     private var view: PunchView? = null
     private val main = Handler(Looper.getMainLooper())
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
-        if (k == "punch_island" || k == "punch_buddy" || k == "punch_status") main.post { refresh() }
+        if (k == "punch_island" || k == "punch_buddy" || k == "punch_status") main.post { refresh() } else if (k == "punch_where") main.post { applyWhere() }
+    }
+
+    /** Whether the launcher's home screen is in front (where the real status bar is hidden). */
+    private var home = true
+    fun setHome(h: Boolean) {
+        if (h == home) return
+        home = h
+        main.post { applyWhere() }
+    }
+
+    /** "Only on the home screen": fade everything away over other apps, where Samsung's status bar stays. */
+    private fun applyWhere() {
+        val s = svc ?: return
+        val show = home || Prefs.sp(s).getString("punch_where", "home") == "everywhere"
+        view?.let { v -> v.animate().cancel(); v.animate().alpha(if (show) 1f else 0f).setDuration(if (show) 260 else 160).start() }
+        view?.shown = show
+        tapView?.let { t ->
+            val lp = t.layoutParams as? WindowManager.LayoutParams ?: return
+            val flags = if (show) lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv() else lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            if (flags != lp.flags) { lp.flags = flags; try { wm?.updateViewLayout(t, lp) } catch (_: Exception) {} }
+        }
     }
 
     fun start(s: AccessibilityService) {
@@ -115,6 +136,7 @@ object PunchOverlay {
             }
             try { manager.addView(tap, tlp); tapView = tap; v.onTapArea = { r -> moveTap(r) } } catch (_: Exception) {}
         }
+        applyWhere()
     }
 
     private var tapView: TapView? = null
@@ -144,6 +166,9 @@ object PunchOverlay {
 
     private class PunchView(private val ctx: Context, private val holeScreen: RectF, private val island: Boolean, private val buddy: Boolean,
                             private val statusMode: Boolean) : View(ctx) {
+        /** False while hidden over other apps: no buddy outings, no pop-outs, panel closed. */
+        var shown = true
+            set(v) { field = v; if (!v) collapse() }
         /** Tells the touch window where the island (or open panel) is, in screen pixels. */
         var onTapArea: ((android.graphics.Rect) -> Unit)? = null
         // ---------------- status panel (tap the island)
@@ -316,7 +341,7 @@ object PunchOverlay {
         }
 
         private fun showTransient(icon: Drawable?, bmp: Bitmap?, title: String, sub: String, accent: Int, tint: Boolean = false) {
-            if (!island) return
+            if (!island || !shown) return
             tIcon = icon?.mutate(); tIconBmp = bmp; tTitle = title; tSub = sub; tAccent = accent; tTint = tint
             transientUntil = SystemClock.uptimeMillis() + 3_400
             wV += 900 * d   // a little extra kick so it bounces out
@@ -326,7 +351,7 @@ object PunchOverlay {
         // ---------------- buddy scheduling
         private val buddyTick = object : Runnable {
             override fun run() {
-                if (act == Act.HIDDEN && SystemClock.uptimeMillis() >= nextActAt && isShown) {
+                if (act == Act.HIDDEN && SystemClock.uptimeMillis() >= nextActAt && isShown && shown) {
                     act = listOf(Act.PEEK, Act.PEEK, Act.HANG, Act.WALK).random()
                     side = if (Random.nextBoolean()) 1f else -1f
                     actStart = t
@@ -373,7 +398,7 @@ object PunchOverlay {
                 }
                 invalidate()
                 val moving = abs(w - tw) > 0.5f || abs(wV) > 1f || abs(h - th) > 0.5f || abs(hV) > 1f ||
-                    abs(content - contentT) > 0.01f || transient || playing || act != Act.HIDDEN
+                    abs(content - contentT) > 0.01f || ((transient || playing) && shown) || act != Act.HIDDEN
                 if (lastExpanded != expanded || lastTransient != transient) { lastExpanded = expanded; lastTransient = transient; content = 0f }
                 if (moving) postOnAnimation(this) else last = 0L
             }

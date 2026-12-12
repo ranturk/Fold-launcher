@@ -481,6 +481,10 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         cancelTransient()
+        if (intent.getBooleanExtra("hidden_apps", false)) {
+            root.postDelayed({ hiddenAppsDialog() }, 350)
+            return
+        }
         if (intent.getBooleanExtra("widget_alpha_sheet", false)) {
             if (panel.isOpen()) panel.close()
             if (cleaned) setCleaned(false)
@@ -1256,12 +1260,11 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             opt("Add live app bubble…") { pickApp { k -> place(Item(Item.LIVE, key = k), min(fc, FEED_SCALE * 3), FEED_SCALE * 2) } },
         )
         if (!hasJarvis()) opts += opt("Add Jarvis") { place(Item(Item.JARVIS), FEED_SCALE * 2, FEED_SCALE * 2) }
-        opts += opt("Launcher settings") { startActivity(Intent(this, SettingsActivity::class.java)) }
-        showPopup(touchRect(), null, compactMenu(opts))
+        showPopup(touchRect(), null, compactMenu(opts, if (right) pagerCount() - 1 else 0, cx, cy))
     }
 
     /** The launcher's own glass widgets. Sizes are in home-screen cells (widget pages use finer cells). */
-    private fun foldWidgetMenu(pos: Int, cx: Int, cy: Int) {
+    private fun foldWidgetMenu(pos: Int, cx: Int, cy: Int, extras: List<Pair<String, () -> Unit>> = emptyList(), title: String = "Add") {
         val g = gridAt(pos) ?: return
         fun place(item: Item, w: Int, h: Int) {
             val sw = (w * g.scale).coerceAtMost(g.cols)
@@ -1295,7 +1298,6 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 askPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
             },
             opt("Auto Blocker") { place(Item(Item.AUTOBLOCK), 2, 1) },
-            opt("Bills due (check-off list)") { place(Item(Item.BILLS), 2, 3) },
             opt("VPN button") { place(Item(Item.VPN), 1, 2) },
             opt("VPN card (wide)") { place(Item(Item.VPN), wide, 1) },
             opt("Media player") { place(Item(Item.MEDIA), wide, 1) },
@@ -1309,6 +1311,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             opt("Flip clock (opens Clock)") { place(Item(Item.FLIPCLOCK), wide, 2) },
             opt("Desk calendar (opens Calendar)") { place(Item(Item.DESKCAL), wide, 2) },
             opt("Alarm") { place(Item(Item.ALARM), 1, 2) },
+            opt("Bills due") { place(Item(Item.BILLS), 2, 3) },
         )
         val email = listOf(
             opt("Inbox (all mail apps)") { place(Item(Item.INBOX), wide, 2) },
@@ -1339,20 +1342,21 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
                 }
             },
         )
-        menu("Add Fold widget", listOf(
+        // One Add menu, grouped like a phone maker's: Android widgets first, then ours by kind.
+        menu(title, extras.take(1) + listOf(
             opt("Controls…") { menu("Controls", controls) },
-            opt("Time & weather…") { menu("Time & weather", time) },
+            opt("Clock, calendar & bills…") { menu("Clock, calendar & bills", time) },
             opt("Email…") { menu("Email", email) },
-            opt("Home Assistant…") { menu("Home Assistant", ha) },
+            opt("Smart home…") { menu("Smart home", ha) },
             opt("Apps & folders…") { menu("Apps & folders", apps) },
-        ))
+        ) + extras.drop(1))
     }
 
     private fun chooseHaEntity(onPick: (String, String) -> Unit) {
         if (!HomeAssistant.configured(this)) {
             AlertDialog.Builder(this)
                 .setTitle("Connect Home Assistant")
-                .setMessage("Add your Home Assistant address and a long-lived token in Launcher settings › Jarvis, then try again.")
+                .setMessage("Add your Home Assistant address and a long-lived token in Settings › Jarvis & Home Assistant, then try again.")
                 .setPositiveButton("Open settings") { _, _ -> startActivity(Intent(this, SettingsActivity::class.java)) }
                 .setNegativeButton("Cancel", null)
                 .show()
@@ -2832,7 +2836,7 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
 
     private fun dockEmptyOptions(i: Int): List<Pair<String, () -> Unit>> = listOf(
         opt("Add app…") { pickApp { k -> home.dock[i] = Item.app(k); saveAndRefresh() } },
-        opt("Launcher settings") { startActivity(Intent(this, SettingsActivity::class.java)) },
+        opt("Settings") { startActivity(Intent(this, SettingsActivity::class.java)) },
     )
 
     private fun homeMenu(page: Int, cx: Int, cy: Int) {
@@ -2880,11 +2884,8 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
             }
         }
         opts.add(0, opt("Edit layout") { showResize(null) })
-        opts += opt("Hidden apps") { hiddenAppsDialog() }
         opts += opt("Wallpaper…") { wallpaperMenu() }
-        opts += opt("Phone care") { startActivity(Intent(this, PhoneCareActivity::class.java)) }
-        opts += opt("Launcher settings") { startActivity(Intent(this, SettingsActivity::class.java)) }
-        showPopup(touchRect(), null, compactMenu(opts))
+        showPopup(touchRect(), null, compactMenu(opts, page + 1, cx, cy))
     }
 
     private fun wallpaperMenu() {
@@ -3408,19 +3409,22 @@ class LauncherActivity : Activity(), GestureFrame.Callback, DrawerPanel.Host,
     }
 
     /** Short long-press menu: the main actions up top, everything you can add tucked into "Add…". */
-    private fun compactMenu(opts: List<Pair<String, () -> Unit>>): List<Pair<String, () -> Unit>> {
-        val adds = opts.filter { it.first.startsWith("Add ") && it.first != "Add widget" }
+    /**
+     * The long-press menu, kept short like a phone maker's: Edit, Clean screen, Add…, Wallpaper,
+     * Settings. Everything you can add sits in one grouped Add menu (Android widgets first).
+     */
+    private fun compactMenu(opts: List<Pair<String, () -> Unit>>, foldPos: Int = -1, cx: Int = -1, cy: Int = -1): List<Pair<String, () -> Unit>> {
+        val widget = opts.firstOrNull { it.first == "Add widget" }?.let { opt("Widgets from apps…", it.second) }
+        val others = opts.filter { it.first.startsWith("Add ") && it.first != "Add widget" && it.first != "Add Fold widget…" && it.first != "Add media player" }
             .map { (l, a) -> l.removePrefix("Add ").replaceFirstChar { it.uppercase() } to a }
-        val settings = opts.filter { it.first == "Launcher settings" || it.first == "Hidden apps" || it.first == "Phone care" }
         val out = mutableListOf<Pair<String, () -> Unit>>()
-        opts.firstOrNull { it.first == "Edit layout" }?.let { out += it }
-        out += opt(if (cleaned) "Show widgets" else "Clear screen") { setCleaned(!cleaned) }
-        opts.firstOrNull { it.first == "Add widget" }?.let { out += it }
-        if (adds.isNotEmpty()) out += opt("Add…") { menu("Add", adds) }
-        opts.firstOrNull { it.first == "Wallpaper…" }?.let { out += it }
+        opts.firstOrNull { it.first == "Edit layout" }?.let { out += opt("Edit home screen", it.second) }
+        out += opt(if (cleaned) "Show widgets" else "Clean screen") { setCleaned(!cleaned) }
+        val extras = listOfNotNull(widget) + others
+        out += opt("Add…") { if (foldPos >= 0) foldWidgetMenu(foldPos, cx, cy, extras) else menu("Add", extras) }
+        opts.firstOrNull { it.first == "Wallpaper…" }?.let { out += opt("Wallpaper", it.second) }
         out += opts.filter { it.first.startsWith("Remove") }
-        if (settings.size == 1) out += opt("Settings") { settings[0].second() }
-        else if (settings.isNotEmpty()) out += opt("Settings…") { menu("Settings", settings) }
+        out += opt("Settings") { startActivity(Intent(this, SettingsActivity::class.java)) }
         return out
     }
 

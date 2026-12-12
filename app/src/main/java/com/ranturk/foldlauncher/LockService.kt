@@ -18,7 +18,15 @@ class LockService : AccessibilityService() {
         PunchOverlay.onConfig()
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    /** Tracks whether the launcher's home screen is in front, so the island can hide over other apps. */
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString() ?: return
+        // The notification shade, keyboards and our own overlays don't change what's underneath.
+        if (pkg == "com.android.systemui" || event.className?.toString()?.contains("InputMethod") == true) return
+        if (pkg == packageName && event.className?.toString()?.startsWith("android.") == true) return
+        PunchOverlay.setHome(pkg == packageName && event.className?.toString() == LauncherActivity::class.java.name)
+    }
 
     /** Watches the volume buttons to show the liquid volume pill. Never swallows the press. */
     override fun onKeyEvent(event: KeyEvent): Boolean {

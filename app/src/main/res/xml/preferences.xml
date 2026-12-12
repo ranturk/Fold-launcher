@@ -1,60 +1,93 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Laid out like a phone maker's settings: a short list of sections, each opening its own page. -->
 <PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
 
-    <PreferenceCategory app:title="General">
-        <Preference
-            app:key="default_launcher"
-            app:summary="Make Fold Launcher your home screen"
-            app:title="Set as default launcher" />
-        <SwitchPreferenceCompat
-            app:defaultValue="true"
-            app:key="canvas_home"
-            app:summary="One long sideways-scrolling strip of widgets behind a floating dock. Off = classic pages (your old layout comes back)."
-            app:title="Widget strip home" />
-        <ListPreference
-            app:defaultValue="bottom"
-            app:entries="@array/dock_sides"
-            app:entryValues="@array/dock_side_values"
-            app:key="dock_side"
-            app:title="Dock position"
-            app:useSimpleSummaryProvider="true" />
-        <SwitchPreferenceCompat
-            app:defaultValue="true"
-            app:key="hide_status_bar"
-            app:summary="Swipe down to see it and your notifications"
-            app:title="Hide status bar on home screen" />
-        <SwitchPreferenceCompat
-            app:defaultValue="true"
-            app:key="double_tap_lock"
-            app:summary="On the widget column to the left. On the main home screen, double-tap switches to the clean screen and back."
-            app:title="Double-tap empty space to lock" />
-        <SwitchPreferenceCompat
-            app:defaultValue="false"
-            app:key="touch_debug"
-            app:summary="Short messages that show what a long-press did. Turn off once long-press works."
-            app:title="Touch diagnostics" />
-        <SwitchPreferenceCompat
-            app:defaultValue="true"
-            app:key="clock_night_fade"
-            app:summary="10 PM to 7 AM the bedside clock fades to black after 2 minutes and comes back when the phone is moved or tapped"
-            app:title="Bedside clock: sleep at night" />
-        <SwitchPreferenceCompat
-            app:defaultValue="true"
-            app:key="clock_split"
-            app:summary="Clock on the left, a stack of widgets on the right that you swipe through. Off = full-screen clock."
-            app:title="Bedside clock: widget stack" />
-        <SwitchPreferenceCompat
-            app:defaultValue="true"
-            app:key="volume_pill"
-            app:summary="A dark liquid blob flows out of the screen edge and fills with the volume, in place of Samsung's slider (which still shows during calls). Needs the accessibility setting below turned on."
-            app:title="Volume animation" />
-        <Preference
-            app:key="lock_service"
-            app:summary="Turn on Fold Launcher in Accessibility so double-tap can lock the screen"
-            app:title="Allow double-tap to lock" />
-    </PreferenceCategory>
+    <Preference
+        app:key="default_launcher"
+        app:icon="@drawable/ic_home"
+        app:summary="Make Fold Launcher your home screen"
+        app:title="Set as default launcher" />
 
-    <PreferenceCategory app:title="Clean screen">
+    <PreferenceScreen
+        app:key="s_home"
+        app:icon="@drawable/ic_apps"
+        app:summary="Layout, dock, icons, transparency, hidden apps"
+        app:title="Home screen">
+        <PreferenceCategory app:title="Layout">
+            <SwitchPreferenceCompat
+                app:defaultValue="true"
+                app:key="canvas_home"
+                app:summary="One long sideways strip of widgets behind a floating dock. Off = classic pages."
+                app:title="Widget strip" />
+            <ListPreference
+                app:defaultValue="bottom"
+                app:entries="@array/dock_sides"
+                app:entryValues="@array/dock_side_values"
+                app:key="dock_side"
+                app:title="Dock position"
+                app:useSimpleSummaryProvider="true" />
+            <ListPreference app:defaultValue="6" app:entries="@array/dock_counts" app:entryValues="@array/dock_counts"
+                app:key="dock_count" app:title="Apps in the dock" app:useSimpleSummaryProvider="true" />
+            <SwitchPreferenceCompat
+                app:defaultValue="true"
+                app:key="hide_status_bar"
+                app:summary="Swipe down to see it and your notifications"
+                app:title="Hide the status bar" />
+        </PreferenceCategory>
+        <PreferenceCategory app:title="Look">
+            <ListPreference
+                app:defaultValue=""
+                app:entries="@array/no_packs"
+                app:entryValues="@array/no_packs_values"
+                app:key="icon_pack"
+                app:title="Icon pack"
+                app:useSimpleSummaryProvider="true" />
+            <SwitchPreferenceCompat
+                app:defaultValue="true"
+                app:key="bubble_apps"
+                app:summary="Apps on widget pages become bold colour bubbles; wide apps become pills"
+                app:title="Bold app bubbles" />
+            <Preference
+                app:key="widget_alpha_sheet"
+                app:summary="Make everything see-through, adjusted live. For one item: long-press it, then Fade."
+                app:title="Transparency" />
+            <SwitchPreferenceCompat
+                app:defaultValue="true"
+                app:key="now_playing_card"
+                app:summary="Appears while music or audiobooks play"
+                app:title="Now-playing card" />
+            <Preference
+                app:key="hidden_apps"
+                app:summary="Apps you've hidden from the app drawer"
+                app:title="Hidden apps" />
+        </PreferenceCategory>
+        <PreferenceCategory app:title="Inner screen grid">
+            <ListPreference app:defaultValue="6" app:entries="@array/counts" app:entryValues="@array/counts"
+                app:key="grid_cols_inner" app:title="Home screen columns" app:useSimpleSummaryProvider="true" />
+            <ListPreference app:defaultValue="5" app:entries="@array/counts" app:entryValues="@array/counts"
+                app:key="grid_rows_inner" app:title="Home screen rows" app:useSimpleSummaryProvider="true" />
+            <ListPreference app:defaultValue="6" app:entries="@array/counts" app:entryValues="@array/counts"
+                app:key="drawer_cols_inner" app:title="App drawer columns" app:useSimpleSummaryProvider="true" />
+            <ListPreference app:defaultValue="5" app:entries="@array/counts" app:entryValues="@array/counts"
+                app:key="drawer_rows_inner" app:title="App drawer rows" app:useSimpleSummaryProvider="true" />
+        </PreferenceCategory>
+        <PreferenceCategory app:title="Cover screen grid">
+            <ListPreference app:defaultValue="4" app:entries="@array/counts" app:entryValues="@array/counts"
+                app:key="grid_cols_cover" app:title="Home screen columns" app:useSimpleSummaryProvider="true" />
+            <ListPreference app:defaultValue="6" app:entries="@array/counts" app:entryValues="@array/counts"
+                app:key="grid_rows_cover" app:title="Home screen rows" app:useSimpleSummaryProvider="true" />
+            <ListPreference app:defaultValue="5" app:entries="@array/counts" app:entryValues="@array/counts"
+                app:key="drawer_cols_cover" app:title="App drawer columns" app:useSimpleSummaryProvider="true" />
+            <ListPreference app:defaultValue="6" app:entries="@array/counts" app:entryValues="@array/counts"
+                app:key="drawer_rows_cover" app:title="App drawer rows" app:useSimpleSummaryProvider="true" />
+        </PreferenceCategory>
+    </PreferenceScreen>
+
+    <PreferenceScreen
+        app:key="s_clean"
+        app:icon="@drawable/ic_sparkle"
+        app:summary="Start screen, glass, gestures"
+        app:title="Clean screen">
         <SwitchPreferenceCompat
             app:defaultValue="true"
             app:key="clean_default"
@@ -62,191 +95,226 @@
             app:title="Start on the clean screen" />
         <Preference
             app:key="glass_sheet"
-            app:summary="Glass darkness and preview frost, adjusted live on the clean screen"
+            app:summary="Glass darkness and notification frost, adjusted live"
             app:title="Glass" />
-        <Preference
-            app:key="phone_care"
-            app:summary="Screen time per app, and apps you don't use with a quick uninstall"
-            app:title="Phone care" />
-        <Preference
-            app:key="widget_alpha_sheet"
-            app:summary="Make everything on the home screen see-through, adjusted live. Each item can have its own: long-press it, then Fade."
-            app:title="Transparency" />
         <SwitchPreferenceCompat
             app:defaultValue="true"
-            app:key="punch_island"
-            app:summary="A black pill around the camera hole that stretches out for music, charging and new notifications. Uses the accessibility setting."
-            app:title="Camera island" />
-        <SwitchPreferenceCompat
-            app:defaultValue="true"
-            app:dependency="punch_island"
-            app:key="punch_status"
-            app:summary="The island shows the time and battery, and tapping it opens a panel with the date, Wi‑Fi, signal, Bluetooth, sound mode, alarm and notifications"
-            app:title="Island as status bar" />
-        <SwitchPreferenceCompat
-            app:defaultValue="true"
-            app:key="punch_buddy"
-            app:summary="A tiny robot who peeks out from the camera hole, hangs from it and wanders the status bar now and then"
-            app:title="Camera buddy" />
-        <SwitchPreferenceCompat
-            app:defaultValue="true"
-            app:key="widget_ring"
-            app:summary="A widget wiggles every few seconds while its app has a notification"
-            app:title="Wiggle widgets with notifications" />
-    </PreferenceCategory>
+            app:key="double_tap_lock"
+            app:summary="Double-tap empty space on the left widget column to lock the phone"
+            app:title="Double-tap to lock" />
+    </PreferenceScreen>
 
-    <PreferenceCategory app:title="Jarvis">
-        <ListPreference
-            app:defaultValue="claude"
-            app:entries="@array/orb_actions"
-            app:entryValues="@array/orb_action_values"
-            app:key="orb_action"
-            app:title="Tapping the orb opens"
-            app:useSimpleSummaryProvider="true" />
-        <SwitchPreferenceCompat
-            app:defaultValue="false"
-            app:key="orb_in_dock"
-            app:summary="Off: add Jarvis to any page instead (long-press empty space › Add Jarvis)"
-            app:title="Jarvis orb in the dock" />
-        <ListPreference
-            app:defaultValue="core"
-            app:entries="@array/orb_styles"
-            app:entryValues="@array/orb_style_values"
-            app:key="orb_style"
-            app:title="Orb look"
-            app:useSimpleSummaryProvider="true" />
-        <ListPreference
-            app:defaultValue="large"
-            app:entries="@array/orb_sizes"
-            app:entryValues="@array/orb_size_values"
-            app:key="orb_size"
-            app:title="Orb size"
-            app:useSimpleSummaryProvider="true" />
-        <SwitchPreferenceCompat
-            app:defaultValue="true"
-            app:key="orb_label"
-            app:title="Show J.A.R.V.I.S above the orb" />
-        <EditTextPreference
-            app:dialogMessage="Paste the link to the Claude chat or project you want the orb to open. On claude.ai in your browser, open the chat or project and copy the address, like https://claude.ai/project/…"
-            app:key="claude_link"
-            app:summary="Leave blank to just open the Claude app"
-            app:title="Claude chat or project to open" />
-        <EditTextPreference
-            app:dialogMessage="Your Nabu Casa address, like https://abc123.ui.nabu.casa"
-            app:key="ha_url"
-            app:title="Home Assistant address"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            app:dialogMessage="In Home Assistant, open your profile › Security › Long-lived access tokens › Create token, and paste it here."
-            app:key="ha_token"
-            app:title="Home Assistant token" />
-        <EditTextPreference
-            app:dialogMessage="Leave blank to use your default Assist agent."
-            app:key="ha_agent"
-            app:title="Conversation agent (optional)"
-            app:useSimpleSummaryProvider="true" />
-        <EditTextPreference
-            app:defaultValue="sir"
-            app:key="jarvis_name"
-            app:title="What Jarvis calls you"
-            app:useSimpleSummaryProvider="true" />
-        <SwitchPreferenceCompat
-            app:defaultValue="true"
-            app:key="jarvis_nano"
-            app:summary="Gemini Nano understands requests and gives Jarvis his personality, if your phone supports it"
-            app:title="Use on-device AI" />
-        <Preference
-            app:key="jarvis_test"
-            app:title="Test Jarvis" />
-    </PreferenceCategory>
-
-    <PreferenceCategory app:title="Icons">
-        <ListPreference
-            app:defaultValue=""
-            app:entries="@array/no_packs"
-            app:entryValues="@array/no_packs_values"
-            app:key="icon_pack"
-            app:title="Icon pack"
-            app:useSimpleSummaryProvider="true" />
-        <SwitchPreferenceCompat
-            app:defaultValue="true"
-            app:key="now_playing_card"
-            app:summary="Appears while Spotify, Audible or other media is playing, and goes away when you close the app"
-            app:title="Now-playing card on home screen" />
+    <PreferenceScreen
+        app:key="s_notify"
+        app:icon="@drawable/ic_mail"
+        app:summary="Badges, motion, widget wiggle"
+        app:title="Notifications">
         <SwitchPreferenceCompat
             app:defaultValue="true"
             app:key="badges"
-            app:title="Notification badges" />
-        <SwitchPreferenceCompat
-            app:defaultValue="true"
-            app:key="bubble_apps"
-            app:summary="Apps on widget pages become bold colour bubbles, and wide apps become pills, like MUR Launcher"
-            app:title="Bold app bubbles" />
-        <ListPreference
-            app:defaultValue="pulse"
-            app:entries="@array/notify_motions"
-            app:entryValues="@array/notify_motion_values"
-            app:key="notify_motion"
-            app:title="Notification motion"
-            app:useSimpleSummaryProvider="true" />
+            app:title="App icon badges" />
         <ListPreference
             app:defaultValue="capsule"
+            app:dependency="badges"
             app:entries="@array/badge_styles"
             app:entryValues="@array/badge_style_values"
             app:key="badge_style"
             app:title="Badge style"
             app:useSimpleSummaryProvider="true" />
+        <ListPreference
+            app:defaultValue="pulse"
+            app:entries="@array/notify_motions"
+            app:entryValues="@array/notify_motion_values"
+            app:key="notify_motion"
+            app:title="Icon motion when something arrives"
+            app:useSimpleSummaryProvider="true" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:key="widget_ring"
+            app:summary="A widget wiggles every few seconds while its app has a notification"
+            app:title="Wiggle widgets" />
         <Preference
             app:key="badge_access"
-            app:summary="Turn on notification access for Fold Launcher so badges can count notifications"
-            app:title="Allow notification badges" />
-    </PreferenceCategory>
+            app:summary="Fold Launcher needs notification access for badges, previews and the island"
+            app:title="Notification access" />
+    </PreferenceScreen>
 
-    <PreferenceCategory app:title="Inner screen">
-        <ListPreference app:defaultValue="6" app:entries="@array/counts" app:entryValues="@array/counts"
-            app:key="grid_cols_inner" app:title="Home screen columns" app:useSimpleSummaryProvider="true" />
-        <ListPreference app:defaultValue="5" app:entries="@array/counts" app:entryValues="@array/counts"
-            app:key="grid_rows_inner" app:title="Home screen rows" app:useSimpleSummaryProvider="true" />
-        <ListPreference app:defaultValue="6" app:entries="@array/counts" app:entryValues="@array/counts"
-            app:key="drawer_cols_inner" app:title="App drawer columns" app:useSimpleSummaryProvider="true" />
-        <ListPreference app:defaultValue="5" app:entries="@array/counts" app:entryValues="@array/counts"
-            app:key="drawer_rows_inner" app:title="App drawer rows" app:useSimpleSummaryProvider="true" />
-    </PreferenceCategory>
+    <PreferenceScreen
+        app:key="s_island"
+        app:icon="@drawable/ic_volume"
+        app:summary="Camera island, buddy, volume"
+        app:title="Island &amp; volume">
+        <PreferenceCategory app:title="Camera island">
+            <SwitchPreferenceCompat
+                app:defaultValue="true"
+                app:key="punch_island"
+                app:summary="A black pill around the camera that stretches out for music, charging and notifications"
+                app:title="Camera island" />
+            <SwitchPreferenceCompat
+                app:defaultValue="true"
+                app:dependency="punch_island"
+                app:key="punch_status"
+                app:summary="Shows the time and battery; tap it for a status panel"
+                app:title="Use it as the status bar" />
+            <ListPreference
+                app:defaultValue="home"
+                app:dependency="punch_island"
+                app:entries="@array/punch_where"
+                app:entryValues="@array/punch_where_values"
+                app:key="punch_where"
+                app:title="Show the island"
+                app:useSimpleSummaryProvider="true" />
+            <SwitchPreferenceCompat
+                app:defaultValue="true"
+                app:key="punch_buddy"
+                app:summary="A tiny robot who peeks out from the camera now and then"
+                app:title="Camera buddy" />
+        </PreferenceCategory>
+        <PreferenceCategory app:title="Volume">
+            <SwitchPreferenceCompat
+                app:defaultValue="true"
+                app:key="volume_pill"
+                app:summary="A dark liquid blob flows out of the edge and fills with the volume, in place of Samsung's slider (which still shows during calls)"
+                app:title="Liquid volume" />
+        </PreferenceCategory>
+        <Preference
+            app:key="lock_service"
+            app:summary="Turn on Fold Launcher in Accessibility. It powers the island, the volume blob and double-tap to lock."
+            app:title="Accessibility access" />
+    </PreferenceScreen>
 
-    <PreferenceCategory app:title="Cover screen">
-        <ListPreference app:defaultValue="4" app:entries="@array/counts" app:entryValues="@array/counts"
-            app:key="grid_cols_cover" app:title="Home screen columns" app:useSimpleSummaryProvider="true" />
-        <ListPreference app:defaultValue="6" app:entries="@array/counts" app:entryValues="@array/counts"
-            app:key="grid_rows_cover" app:title="Home screen rows" app:useSimpleSummaryProvider="true" />
-        <ListPreference app:defaultValue="5" app:entries="@array/counts" app:entryValues="@array/counts"
-            app:key="drawer_cols_cover" app:title="App drawer columns" app:useSimpleSummaryProvider="true" />
-        <ListPreference app:defaultValue="6" app:entries="@array/counts" app:entryValues="@array/counts"
-            app:key="drawer_rows_cover" app:title="App drawer rows" app:useSimpleSummaryProvider="true" />
-    </PreferenceCategory>
+    <PreferenceScreen
+        app:key="s_bedside"
+        app:icon="@drawable/ic_moon"
+        app:summary="Night fade, widget stack"
+        app:title="Bedside clock">
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:key="clock_night_fade"
+            app:summary="10 PM to 7 AM the clock fades to black after 2 minutes and comes back when the phone is moved or tapped"
+            app:title="Sleep at night" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:key="clock_split"
+            app:summary="Clock on the left, a stack of widgets on the right. Off = full-screen clock."
+            app:title="Widget stack" />
+    </PreferenceScreen>
 
-    <PreferenceCategory app:title="Dock">
-        <ListPreference app:defaultValue="6" app:entries="@array/dock_counts" app:entryValues="@array/dock_counts"
-            app:key="dock_count" app:title="Apps in the dock" app:useSimpleSummaryProvider="true" />
-    </PreferenceCategory>
-
-    <PreferenceCategory app:title="Wallpaper">
+    <PreferenceScreen
+        app:key="s_wallpaper"
+        app:icon="@drawable/ic_palette"
+        app:summary="Daily wallpaper from Bing, Wikimedia or NASA"
+        app:title="Wallpaper">
         <SwitchPreferenceCompat app:defaultValue="true" app:key="bing_enabled" app:title="Daily wallpaper" />
         <ListPreference
             app:defaultValue="bing"
+            app:dependency="bing_enabled"
             app:entries="@array/wp_sources"
             app:entryValues="@array/wp_source_values"
             app:key="wp_daily_source"
-            app:title="Daily wallpaper source"
+            app:title="Source"
             app:useSimpleSummaryProvider="true" />
-        <SwitchPreferenceCompat app:defaultValue="true" app:key="bing_lock" app:title="Also use it on the lock screen" />
-        <SwitchPreferenceCompat app:defaultValue="false" app:key="bing_different"
-            app:summary="Bing only: uses yesterday's image on the cover screen" app:title="Different image on cover screen" />
+        <SwitchPreferenceCompat app:defaultValue="true" app:dependency="bing_enabled" app:key="bing_lock" app:title="Also on the lock screen" />
+        <SwitchPreferenceCompat app:defaultValue="false" app:dependency="bing_enabled" app:key="bing_different"
+            app:summary="Bing only: yesterday's image on the cover screen" app:title="Different image on the cover screen" />
         <Preference app:key="refresh_wallpaper" app:title="Get today's wallpaper now" />
-    </PreferenceCategory>
+    </PreferenceScreen>
 
-    <PreferenceCategory app:title="Updates">
+    <PreferenceScreen
+        app:key="s_jarvis"
+        app:icon="@drawable/ic_bulb"
+        app:summary="Assistant orb and Home Assistant connection"
+        app:title="Jarvis &amp; Home Assistant">
+        <PreferenceCategory app:title="Orb">
+            <ListPreference
+                app:defaultValue="claude"
+                app:entries="@array/orb_actions"
+                app:entryValues="@array/orb_action_values"
+                app:key="orb_action"
+                app:title="Tapping the orb opens"
+                app:useSimpleSummaryProvider="true" />
+            <SwitchPreferenceCompat
+                app:defaultValue="false"
+                app:key="orb_in_dock"
+                app:summary="Off: add Jarvis to any page instead (long-press › Add › Jarvis)"
+                app:title="Orb in the dock" />
+            <ListPreference
+                app:defaultValue="core"
+                app:entries="@array/orb_styles"
+                app:entryValues="@array/orb_style_values"
+                app:key="orb_style"
+                app:title="Orb look"
+                app:useSimpleSummaryProvider="true" />
+            <ListPreference
+                app:defaultValue="large"
+                app:entries="@array/orb_sizes"
+                app:entryValues="@array/orb_size_values"
+                app:key="orb_size"
+                app:title="Orb size"
+                app:useSimpleSummaryProvider="true" />
+            <SwitchPreferenceCompat
+                app:defaultValue="true"
+                app:key="orb_label"
+                app:title="Show J.A.R.V.I.S above the orb" />
+            <EditTextPreference
+                app:dialogMessage="Paste the link to the Claude chat or project you want the orb to open, like https://claude.ai/project/…"
+                app:key="claude_link"
+                app:summary="Leave blank to just open the Claude app"
+                app:title="Claude chat or project to open" />
+        </PreferenceCategory>
+        <PreferenceCategory app:title="Jarvis">
+            <EditTextPreference
+                app:defaultValue="sir"
+                app:key="jarvis_name"
+                app:title="What Jarvis calls you"
+                app:useSimpleSummaryProvider="true" />
+            <SwitchPreferenceCompat
+                app:defaultValue="true"
+                app:key="jarvis_nano"
+                app:summary="Gemini Nano understands requests and gives Jarvis his personality"
+                app:title="Use on-device AI" />
+            <Preference
+                app:key="jarvis_test"
+                app:title="Test Jarvis" />
+        </PreferenceCategory>
+        <PreferenceCategory app:title="Home Assistant">
+            <EditTextPreference
+                app:dialogMessage="Your Nabu Casa address, like https://abc123.ui.nabu.casa"
+                app:key="ha_url"
+                app:title="Address"
+                app:useSimpleSummaryProvider="true" />
+            <EditTextPreference
+                app:dialogMessage="In Home Assistant, open your profile › Security › Long-lived access tokens › Create token, and paste it here."
+                app:key="ha_token"
+                app:title="Token" />
+            <EditTextPreference
+                app:dialogMessage="Leave blank to use your default Assist agent."
+                app:key="ha_agent"
+                app:title="Conversation agent (optional)"
+                app:useSimpleSummaryProvider="true" />
+        </PreferenceCategory>
+    </PreferenceScreen>
+
+    <Preference
+        app:key="phone_care"
+        app:icon="@drawable/ic_power"
+        app:summary="Screen time, and apps you don't use"
+        app:title="Phone care" />
+
+    <PreferenceScreen
+        app:key="s_about"
+        app:icon="@drawable/ic_info"
+        app:summary="Updates, version"
+        app:title="About Fold Launcher">
         <SwitchPreferenceCompat app:defaultValue="true" app:key="update_check" app:title="Check for updates automatically" />
         <Preference app:key="check_update" app:title="Check now" />
         <Preference app:key="version" app:title="Version" />
-    </PreferenceCategory>
+        <PreferenceCategory app:title="Advanced">
+            <SwitchPreferenceCompat
+                app:defaultValue="false"
+                app:key="touch_debug"
+                app:summary="Short messages that show what a long-press did"
+                app:title="Touch diagnostics" />
+        </PreferenceCategory>
+    </PreferenceScreen>
 </PreferenceScreen>
