@@ -537,7 +537,7 @@ class HaTile(ctx: Context, private val entityId: String, private val name: Strin
     private var current = ""
     private val poll = object : Runnable {
         override fun run() {
-            load()
+            if (onScreen()) load()
             main.postDelayed(this, 30_000L)
         }
     }
@@ -584,6 +584,11 @@ class HaTile(ctx: Context, private val entityId: String, private val name: Strin
     override fun onDetachedFromWindow() {
         main.removeCallbacks(poll)
         super.onDetachedFromWindow()
+    }
+
+    override fun onWindowVisibilityChanged(v: Int) {
+        super.onWindowVisibilityChanged(v)
+        if (v == VISIBLE && isAttachedToWindow) { main.removeCallbacks(poll); main.post(poll) }
     }
 
     private fun load() {

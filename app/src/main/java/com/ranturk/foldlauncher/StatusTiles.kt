@@ -247,7 +247,8 @@ class WifiTile(ctx: Context) : StatusTile(ctx, R.drawable.ic_wifi, "Wi‑Fi") {
     private val radar = object : Runnable {
         override fun run() {
             if (!isAttachedToWindow) return
-            if (!active() && wm?.isWifiEnabled != false) { invalidate(); main.postDelayed(this, 33) } else main.postDelayed(this, 1500)
+            // Only animate while you can see it; otherwise check back now and then.
+            if (onScreen() && !active() && wm?.isWifiEnabled != false) { invalidate(); main.postDelayed(this, 33) } else main.postDelayed(this, 1500)
         }
     }
 
@@ -255,7 +256,7 @@ class WifiTile(ctx: Context) : StatusTile(ctx, R.drawable.ic_wifi, "Wi‑Fi") {
     private val rescan = object : Runnable {
         override fun run() {
             if (!isAttachedToWindow) return
-            if (!active() && wm?.isWifiEnabled != false && System.currentTimeMillis() - lastScan > 30_000) {
+            if (onScreen() && !active() && wm?.isWifiEnabled != false && System.currentTimeMillis() - lastScan > 30_000) {
                 lastScan = System.currentTimeMillis()
                 @Suppress("DEPRECATION") try { wm?.startScan() } catch (_: Exception) {}
                 readScan()
@@ -1094,6 +1095,8 @@ class CleanFace(
                 ripple > 0.01f || kotlin.math.abs(openTarget - open) > 0.002f || kotlin.math.abs(openV) > 0.02f ||
                 cardTop.vel.any { kotlin.math.abs(it) > 3f } || cardBot.vel.any { kotlin.math.abs(it) > 3f } || panelTop.vel.any { kotlin.math.abs(it) > 3f } ||
                 kotlin.math.abs(sideLV) > 2f || kotlin.math.abs(sideRV) > 2f || kotlin.math.abs((if (overCard) 1f else 0f) - armT) > 0.01f
+            // Launcher went away (app opened, screen off): drop the bubble without animating.
+            if (!onScreen()) { open = 0f; openV = 0f; openTarget = 0f; preview = null; target = null; prevKey = null; edgesReady = false; sticky = false; return }
             if (moving) postOnAnimation(this) else postOnAnimationDelayed(this, 50)
         }
     }
@@ -1165,7 +1168,10 @@ class CleanFace(
 
     /** The bubble stays up after a tap (or a hold without sliding) until you tap away. */
     private var sticky = false
+        set(v) { field = v; removeCallbacks(stickyClose); if (v) postDelayed(stickyClose, 15_000) }
     private var stickyOnCard = false
+    /** A bubble left up on its own closes after a while, so its animation doesn't run forever. */
+    private val stickyClose = Runnable { if (sticky) closePreview() }
 
     /** Closes the notification bubble if it's up (back button, leaving home). */
     fun dismissPreview(): Boolean { if (preview == null) return false; closePreview(); return true }
@@ -1561,6 +1567,7 @@ class CleanFace(
             MotionEvent.ACTION_DOWN -> {
                 if (sticky && preview != null) {
                     // The card is staying up on its own: this touch works on it.
+                    removeCallbacks(stickyClose); postDelayed(stickyClose, 15_000)
                     downX = e.x; downY = e.y
                     val d = resources.displayMetrics.density
                     stickyOnCard = e.x > cardBox.left - 8 * d && e.x < cardBox.right + 8 * d && e.y > cardBox.top - 8 * d && e.y < notifBox.top

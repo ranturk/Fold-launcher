@@ -140,7 +140,7 @@ class MailCard(
     private val listener: () -> Unit = { main.post { show(false) } }
     private val cycle = object : Runnable {
         override fun run() {
-            if (mails().size > 1) { idx = (idx + 1) % mails().size; show(true) }
+            if (onScreen() && mails().size > 1) { idx = (idx + 1) % mails().size; show(true) }
             main.postDelayed(this, 6000)
         }
     }

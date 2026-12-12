@@ -408,7 +408,7 @@ class BedsideClockActivity : Activity() {
         sheetBody.removeAllViews()
         sheetBody.addView(header())
         if (!ok) {
-            sheetBody.addView(label("Set your Home Assistant address and token in launcher settings (Jarvis section)."))
+            sheetBody.addView(label("Set your Home Assistant address and token in Settings › Jarvis & Home Assistant."))
             return
         }
         val climate = all.firstOrNull { it.optString("entity_id").startsWith("climate.") }

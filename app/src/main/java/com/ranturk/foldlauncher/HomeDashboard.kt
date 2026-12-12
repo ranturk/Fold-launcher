@@ -53,7 +53,7 @@ class HaHomeTile(ctx: Context, private val live: Boolean = false) : View(ctx) {
     private val hits = ArrayList<Pair<RectF, String>>()
     private val main = Handler(Looper.getMainLooper())
     private val poll = object : Runnable {
-        override fun run() { refresh(); main.postDelayed(this, 60_000) }
+        override fun run() { if (onScreen()) refresh(); main.postDelayed(this, 60_000) }
     }
 
     init {
@@ -221,6 +221,10 @@ class HaHomeTile(ctx: Context, private val live: Boolean = false) : View(ctx) {
 
     override fun onAttachedToWindow() { super.onAttachedToWindow(); main.post(poll) }
     override fun onDetachedFromWindow() { main.removeCallbacks(poll); super.onDetachedFromWindow() }
+    override fun onWindowVisibilityChanged(v: Int) {
+        super.onWindowVisibilityChanged(v)
+        if (v == VISIBLE && isAttachedToWindow) { main.removeCallbacks(poll); main.post(poll) }
+    }
 }
 
 /**
@@ -588,7 +592,7 @@ object HomeDashboard {
         reload = {
             if (!HomeAssistant.configured(ctx)) {
                 subtitle.text = "Not connected"
-                loading("Add your Home Assistant address and token in launcher settings (Jarvis section).")
+                loading("Add your Home Assistant address and token in Settings › Jarvis & Home Assistant.")
             } else Thread {
                 val text = HomeAssistant.get(ctx, "/api/states")
                 val arr = try { JSONArray(text ?: "[]") } catch (e: Exception) { JSONArray() }

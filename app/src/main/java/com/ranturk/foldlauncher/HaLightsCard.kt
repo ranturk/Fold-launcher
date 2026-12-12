@@ -24,7 +24,7 @@ class HaLightsCard(ctx: Context) : FrameLayout(ctx) {
     private val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(14)) }
     private var busyUntil = 0L
     private val poll = object : Runnable {
-        override fun run() { load(); main.postDelayed(this, 30_000) }
+        override fun run() { if (onScreen()) load(); main.postDelayed(this, 30_000) }
     }
 
     init {
@@ -51,7 +51,7 @@ class HaLightsCard(ctx: Context) : FrameLayout(ctx) {
     private fun load() {
         // Don't redraw right after you touched a tile; let Home Assistant catch up.
         if (System.currentTimeMillis() < busyUntil) return
-        if (!HomeAssistant.configured(context)) { message("Set your Home Assistant address and token in launcher settings."); return }
+        if (!HomeAssistant.configured(context)) { message("Set your Home Assistant address and token in Settings › Jarvis & Home Assistant."); return }
         Thread {
             val body = HomeAssistant.get(context, "/api/states")
             val arr = try { JSONArray(body ?: "[]") } catch (e: Exception) { JSONArray() }
@@ -118,5 +118,10 @@ class HaLightsCard(ctx: Context) : FrameLayout(ctx) {
     override fun onDetachedFromWindow() {
         main.removeCallbacks(poll)
         super.onDetachedFromWindow()
+    }
+
+    override fun onWindowVisibilityChanged(v: Int) {
+        super.onWindowVisibilityChanged(v)
+        if (v == VISIBLE && isAttachedToWindow) { main.removeCallbacks(poll); main.post(poll) }
     }
 }

@@ -27,6 +27,10 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /** App icon with an optional label underneath. */
+/** True while this view is actually on screen (its window is visible and it isn't hidden), so
+ * timers can skip work while the launcher is in the background or the screen is off. */
+fun View.onScreen() = windowVisibility == View.VISIBLE && isShown
+
 class IconView(ctx: Context, showLabel: Boolean, iconSize: Int) : LinearLayout(ctx) {
     val image = ImageView(ctx)
     val label = TextView(ctx)

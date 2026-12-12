@@ -64,9 +64,11 @@ class MediaSheet(
 
     private val ticker = object : Runnable {
         override fun run() {
-            if (controller == null) provider()?.let { attach(it) }
-            updatePosition()
-            main.postDelayed(this, 500)
+            if (onScreen()) {
+                if (controller == null) provider()?.let { attach(it) }
+                updatePosition()
+            }
+            main.postDelayed(this, if (onScreen()) 500 else 3000)
         }
     }
 
