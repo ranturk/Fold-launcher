@@ -1,0 +1,29 @@
+* What went wrong:
+Execution failed for task ':app:mergeReleaseResources'.
+> A failure occurred while executing com.android.build.gradle.internal.res.ResourceCompilerRunnable
+   > Resource compilation failed (Failed to compile values resource file /home/runner/work/Fold-launcher/Fold-launcher/app/build/intermediates/incremental/release/mergeReleaseResources/merged.dir/values/values.xml. Cause: java.lang.NullPointerException: Cannot invoke "javax.xml.stream.events.Attribute.getValue()" because the return value of "javax.xml.stream.events.StartElement.getAttributeByName(javax.xml.namespace.QName)" is null). Check logs for more details.
+
+--
+Caused by: org.gradle.workers.internal.DefaultWorkerExecutor$WorkExecutionException: A failure occurred while executing com.android.build.gradle.internal.res.ResourceCompilerRunnable
+	at org.gradle.workers.internal.DefaultWorkerExecutor$WorkItemExecution.waitForCompletion(DefaultWorkerExecutor.java:287)
+	at org.gradle.internal.work.DefaultAsyncWorkTracker.lambda$waitForItemsAndGatherFailures$2(DefaultAsyncWorkTracker.java:130)
+	at org.gradle.internal.Factories$1.create(Factories.java:31)
+	at org.gradle.internal.work.DefaultWorkerLeaseService.withoutLocks(DefaultWorkerLeaseService.java:335)
+--
+Caused by: com.android.aaptcompiler.ResourceCompilationException: Resource compilation failed (Failed to compile values resource file /home/runner/work/Fold-launcher/Fold-launcher/app/build/intermediates/incremental/release/mergeReleaseResources/merged.dir/values/values.xml. Cause: java.lang.NullPointerException: Cannot invoke "javax.xml.stream.events.Attribute.getValue()" because the return value of "javax.xml.stream.events.StartElement.getAttributeByName(javax.xml.namespace.QName)" is null). Check logs for more details.
+	at com.android.aaptcompiler.ResourceCompiler.compileResource(ResourceCompiler.kt:129)
+	at com.android.build.gradle.internal.res.ResourceCompilerRunnable$Companion.compileSingleResource(ResourceCompilerRunnable.kt:34)
+	at com.android.build.gradle.internal.res.ResourceCompilerRunnable.run(ResourceCompilerRunnable.kt:15)
+	at com.android.build.gradle.internal.profile.ProfileAwareWorkAction.execute(ProfileAwareWorkAction.kt:74)
+--
+Caused by: com.android.aaptcompiler.ResourceCompilationException: Failed to compile values resource file /home/runner/work/Fold-launcher/Fold-launcher/app/build/intermediates/incremental/release/mergeReleaseResources/merged.dir/values/values.xml
+	at com.android.aaptcompiler.ResourceCompiler.compileTable(ResourceCompiler.kt:192)
+	at com.android.aaptcompiler.ResourceCompiler.access$compileTable(ResourceCompiler.kt:1)
+	at com.android.aaptcompiler.ResourceCompiler$getCompileMethod$1.invoke(ResourceCompiler.kt:138)
+	at com.android.aaptcompiler.ResourceCompiler$getCompileMethod$1.invoke(ResourceCompiler.kt:138)
+--
+Caused by: java.lang.NullPointerException: Cannot invoke "javax.xml.stream.events.Attribute.getValue()" because the return value of "javax.xml.stream.events.StartElement.getAttributeByName(javax.xml.namespace.QName)" is null
+	at com.android.aaptcompiler.TableExtractor.flattenXmlSubTree(TableExtractor.kt:846)
+	at com.android.aaptcompiler.TableExtractor.parseXml(TableExtractor.kt:511)
+	at com.android.aaptcompiler.TableExtractor.parseArrayImpl(TableExtractor.kt:1295)
+	at com.android.aaptcompiler.TableExtractor.parseStringArray(TableExtractor.kt:1238)
