@@ -81,7 +81,10 @@ class BingWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
         return try {
             val key = when (source) {
                 "wikimedia" -> fetchWikimedia(c, force)
-                "nasa" -> try { fetchNasa(c, force) } catch (e: Exception) { null } ?: fetchBing(c, force)
+                "nasa" -> try { fetchNasa(c, force) } catch (e: Exception) {
+                    // Remember why, so Settings can say NASA didn't answer today.
+                    sp.edit().putLong("nasa_failed", System.currentTimeMillis()).apply(); null
+                } ?: if (unchangedNasa(c)) null else fetchBing(c, force)
                 else -> fetchBing(c, force)
             } ?: return Result.success()
             if (Prefs.bool(c, "bing_lock", true)) {
@@ -101,6 +104,8 @@ class BingWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
             Result.failure()
         }
     }
+
+    private fun unchangedNasa(c: Context) = Prefs.sp(c).getString("wp_key", null) == "nasa-${today()}"
 
     private fun today() = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
 
@@ -148,20 +153,44 @@ class BingWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
         return key
     }
 
-    /** NASA Astronomy Picture of the Day. Some days it's a video; then we fall back to Bing. */
+    /**
+     * NASA Astronomy Picture of the Day. APOD moved to science.nasa.gov in late 2026 and the old
+     * api.nasa.gov service stopped answering reliably, so we read the new site's feed first and only
+     * then try the old API. Video days are skipped (we use the newest real picture). If both fail,
+     * Bing fills in for the day.
+     */
     private fun fetchNasa(c: Context, force: Boolean): String? {
         val key = "nasa-${today()}"
         if (unchanged(c, key, force)) return null
-        // Some days NASA's picture is a video; use the newest real image from the past week.
+        val urls = try { nasaFromFeed() } catch (e: Exception) { emptyList() }.ifEmpty { nasaFromApi() }
+        if (urls.isEmpty()) throw IOException("No NASA picture found")
+        download(urls, BingWallpaper.file(c, 0))
+        singleImage(c)
+        return key
+    }
+
+    /** science.nasa.gov/feed/apod-basic: each item carries its picture in <apod:hdurl>. */
+    private fun nasaFromFeed(): List<String> {
+        val xml = get("https://science.nasa.gov/feed/apod-basic/")
+        val pics = Regex("<apod:hdurl>\\s*(?:<!\\[CDATA\\[)?\\s*(https?://[^<\\]\\s]+)").findAll(xml)
+            .map { it.groupValues[1].replace("&amp;", "&") }
+            // Video days only have a small first-frame still; skip those.
+            .filter { !it.contains("first_frame", true) && !it.contains(".mp4", true) && !it.contains(".gif", true) }
+            .toList()
+        val best = pics.firstOrNull() ?: return emptyList()
+        // Ask NASA's image service for a size that's sharp on the Fold without being huge.
+        val big = best.replace(Regex("w=\\d+&h=\\d+"), "w=2560&h=2560")
+        return listOf(big, best).distinct()
+    }
+
+    private fun nasaFromApi(): List<String> {
         val start = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
             .format(java.util.Date(System.currentTimeMillis() - 8L * 24 * 3600_000))
         val arr = org.json.JSONArray(get("https://api.nasa.gov/planetary/apod?api_key=DEMO_KEY&thumbs=true&start_date=$start"))
         val o = (arr.length() - 1 downTo 0).map { arr.getJSONObject(it) }.firstOrNull { it.optString("media_type") == "image" }
-            ?: return null
-        val urls = listOf(o.optString("hdurl"), o.optString("url")).filter { it.startsWith("http") }
-        download(urls, BingWallpaper.file(c, 0))
-        singleImage(c)
-        return key
+            ?: return emptyList()
+        // The regular-size picture first: the "HD" one can be enormous.
+        return listOf(o.optString("url"), o.optString("hdurl")).filter { it.startsWith("http") }
     }
 
     private fun get(url: String): String {
